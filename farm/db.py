@@ -217,13 +217,13 @@ def vacc_upcoming(days=14) -> list[dict]:
 
 def vacc_overdue() -> list[dict]:
     conn = get_connection()
-    rows = conn.execute("SELECT * FROM vaccination WHERE status='pending' AND scheduled_date < ? ORDER BY scheduled_date;",
+    # Past-due items are marked 'missed' but stay overdue until completed or deleted.
+    # Returning only 'pending' rows made each alert vanish after the first call.
+    with conn:
+        conn.execute("UPDATE vaccination SET status='missed' WHERE status='pending' AND scheduled_date < ?;", (today(),))
+    rows = conn.execute("SELECT * FROM vaccination WHERE status='missed' AND scheduled_date < ? ORDER BY scheduled_date;",
                         (today(),)).fetchall()
     conn.close()
-    # Mark as missed in DB
-    for r in rows:
-        with get_connection() as conn2:
-            conn2.execute("UPDATE vaccination SET status='missed' WHERE id=?", (r["id"],))
     return [dict(r) for r in rows]
 
 #  Egg production 

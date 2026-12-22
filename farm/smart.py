@@ -1,4 +1,5 @@
 from __future__ import annotations
+from html import escape
 import streamlit as st
 from typing import Any
 from ui.components import section_header, render_stat
@@ -19,7 +20,7 @@ def _card(label: str, value: str, desc: str, rec: str, cls: str = "low") -> None
         f'<div class="assessment-card {cls}">'
         f'<div class="ac-label">{label}</div>'
         f'<div class="ac-value" style="font-size:1rem;">{value}</div>'
-        f'<div class="ac-body" style="font-size:0.8rem;">{desc}</div>'
+        f'<div class="ac-body" style="font-size:0.8rem;">{escape(desc)}</div>'
         f'{rec_html}'
         f'</div>',
         unsafe_allow_html=True,
@@ -180,7 +181,7 @@ def render_feed_planner() -> None:
         cls = "critical" if item["days_remaining"] <= 3 else "moderate" if item["days_remaining"] <= 7 else "low"
         st.markdown(
             f'<div class="assessment-card {cls}">'
-            f'<div class="ac-label">{item["name"]} — {item["feed_type"]}</div>'
+            f'<div class="ac-label">{escape(item["name"])} — {escape(item["feed_type"])}</div>'
             f'<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:1rem;margin-top:0.5rem;">'
             f'<div><div style="font-size:0.68rem;color:var(--text-500);text-transform:uppercase;">Remaining</div>'
             f'<div style="font-weight:700;font-size:1rem;color:var(--text-900);">{item["days_remaining"]} days</div></div>'
@@ -232,7 +233,7 @@ def render_smart_recommendations(history: list[dict]) -> None:
         st.markdown(
             f'<div class="assessment-card {cls}">'
             f'<div class="ac-label">{r.title}</div>'
-            f'<div class="ac-body">{r.body}</div>'
+            f'<div class="ac-body">{escape(r.body)}</div>'
             f'<div style="margin-top:0.4rem;font-size:0.82rem;font-weight:600;color:var(--green-700);">→ {r.action}</div>'
             f'</div>',
             unsafe_allow_html=True,
@@ -307,9 +308,9 @@ def render_vaccination_calendar() -> None:
             st.markdown(
                 f'<div class="assessment-card {cls}" style="margin-bottom:0.4rem;">'
                 f'<div style="display:flex;justify-content:space-between;">'
-                f'<div><div class="ac-value" style="font-size:0.95rem;">{v["vaccine"]}</div>'
+                f'<div><div class="ac-value" style="font-size:0.95rem;">{escape(v["vaccine"])}</div>'
                 f'<div style="font-size:0.78rem;color:var(--text-500);">'
-                f'{v["bird_group"] or "All birds"} | Scheduled: {v["scheduled_date"]}</div></div>'
+                f'{escape(v["bird_group"] or "All birds")} | Scheduled: {v["scheduled_date"]}</div></div>'
                 f'<span class="sev-badge sev-{cls}">{v["status"].upper()}</span>'
                 f'</div></div>',
                 unsafe_allow_html=True,
