@@ -7,12 +7,17 @@ import logging
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-import chromadb
-from chromadb.config import Settings
+# Allow `python knowledge/ingest.py` to find the `core` package.
+_ROOT = str(Path(__file__).resolve().parent.parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 from core.embedder import embed_batch
+
+if TYPE_CHECKING:
+    import chromadb
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +31,9 @@ CHUNK_OVERLAP    = 100
 
 
 def get_client() -> chromadb.PersistentClient:
+    import chromadb
+    from chromadb.config import Settings
+
     VECTORSTORE_PATH.mkdir(parents=True, exist_ok=True)
     return chromadb.PersistentClient(
         path=str(VECTORSTORE_PATH),
@@ -141,7 +149,9 @@ def _split_text(text, chunk_size, overlap):
         end = start + chunk_size
         if end < len(text):
             boundary = text.rfind(" ", start, end)
-            if boundary > start:
+            # Ignore a boundary inside the overlap: stepping back from it would
+            # never advance, which hung on very long unbroken strings.
+            if boundary - overlap > start:
                 end = boundary
         chunk = text[start:end].strip()
         if chunk:
@@ -152,7 +162,7 @@ def _split_text(text, chunk_size, overlap):
 
 def ingest_pdfs():
     if not DOCS_DIR.exists():
-        logger.warning(f"knowledge/docs/ not found. Skipping PDFs.")
+        logger.warning("knowledge/docs/ not found. Skipping PDFs.")
         return []
     pdf_files = list(DOCS_DIR.glob("*.pdf"))
     if not pdf_files:
@@ -210,13 +220,16 @@ def add_to_collection(collection, chunks, batch_size=64):
 
 def run_ingestion():
     t0         = time.perf_counter()
-    client     = get_client()
-    collection = reset_collection(client)
     vetdb_chunks = ingest_vetdb()
     pdf_chunks   = ingest_pdfs()
     all_chunks   = vetdb_chunks + pdf_chunks
     if not all_chunks:
         raise RuntimeError("No chunks to ingest.")
+
+    # Embed first (results are cached). If the model is missing or fails, the
+    # existing index is still there.
+    embed_batch([c["text"] for c in all_chunks])
+    collection = reset_collection(get_client())
     add_to_collection(collection, all_chunks)
     elapsed = time.perf_counter() - t0
     result  = {

@@ -191,6 +191,23 @@ class Logbook:
 
 
 
+    def update_ai_response(self, row_id: int, ai_response: str, rag_sources: list[str]) -> None:
+        """
+        Add the AI advisory to an entry that was saved without one.
+
+        A retry must not add a second entry: two entries for one case would be
+        counted as a disease cluster.
+        """
+        conn = get_connection()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE farm_log SET ai_response = ?, rag_sources = ? WHERE id = ?;",
+                    (ai_response, json.dumps(rag_sources), row_id),
+                )
+        finally:
+            conn.close()
+
     def get_recent(self, n: int = 10) -> list[dict[str, Any]]:
         """
         Return the n most recent farm_log entries, newest first.
@@ -206,7 +223,7 @@ class Logbook:
         rows = conn.execute(
             """
             SELECT * FROM farm_log
-            ORDER BY timestamp DESC
+            ORDER BY timestamp DESC, id DESC
             LIMIT ?;
             """,
             (n,),
@@ -226,7 +243,7 @@ class Logbook:
             """
             SELECT * FROM farm_log
             WHERE disease_hit = ?
-            ORDER BY timestamp DESC;
+            ORDER BY timestamp DESC, id DESC;
             """,
             (disease_name,),
         ).fetchall()

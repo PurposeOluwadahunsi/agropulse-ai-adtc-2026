@@ -11,10 +11,17 @@ logger = logging.getLogger(__name__)
 
 _engine = None
 _lock   = threading.Lock()
+_init_lock = threading.Lock()      # Two callers must not create two engines
 
 
 def _get_engine():
     """Initialise pyttsx3 engine once and return it."""
+    global _engine
+    with _init_lock:
+        return _create_engine()
+
+
+def _create_engine():
     global _engine
     if _engine is not None:
         return _engine
@@ -71,15 +78,23 @@ def speak(text: str, block: bool = True) -> Optional[str]:
 
     try:
         engine = _get_engine()
-        with _lock:
-            if block:
+
+        def _run():
+            # Hold the lock while speaking: pyttsx3 cannot run two loops at once.
+            with _lock:
                 engine.say(cleaned)
                 engine.runAndWait()
-            else:
-                def _run():
-                    engine.say(cleaned)
-                    engine.runAndWait()
-                threading.Thread(target=_run, daemon=True).start()
+
+        def _run_quietly():
+            try:
+                _run()
+            except Exception:
+                logger.exception("Speech stopped early")
+
+        if block:
+            _run()
+        else:
+            threading.Thread(target=_run_quietly, daemon=True).start()
         return None
     except RuntimeError as exc:
         return str(exc)

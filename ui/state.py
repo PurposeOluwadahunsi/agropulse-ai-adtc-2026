@@ -23,6 +23,7 @@ HISTORY          = "history"           # list[dict]
 STATS            = "stats"             # dict | None
 LOGBOOK          = "logbook"           # Logbook instance
 STARTUP_DONE     = "startup_done"      # bool
+SERVICES         = "services"          # ui.pipeline.ServiceStatus
 
 
 def init_state() -> None:
@@ -39,6 +40,7 @@ def init_state() -> None:
         STATS:        None,
         LOGBOOK:      None,
         STARTUP_DONE: False,
+        SERVICES:     None,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -76,6 +78,12 @@ def get_logbook():
 
 def set_logbook(lb) -> None:
     st.session_state[LOGBOOK] = lb
+
+def get_services():
+    return st.session_state.get(SERVICES)
+
+def set_services(status) -> None:
+    st.session_state[SERVICES] = status
 
 def is_startup_done() -> bool:
     return st.session_state.get(STARTUP_DONE, False)

@@ -15,12 +15,12 @@ import logging
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import chromadb
-from chromadb.config import Settings
+from core.embedder import embed_text
 
-from core.embedder import embed_text, embed_batch
+if TYPE_CHECKING:
+    import chromadb
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,12 @@ VETDB_PATH       = Path(__file__).parent.parent / "knowledge" / "vetdb.json"
 COLLECTION_NAME  = "agropulse_knowledge"
 AUTHORITATIVE    = {"FAO", "OIE", "NVRI", "Merck", "Federal Ministry"}
 AUTHORITY_BOOST  = 0.05
+
+EMPTY_MESSAGE = "The knowledge index has not been built. Run: python knowledge/ingest.py"
+DAMAGED_MESSAGE = (
+    "The knowledge index could not be opened. Your farm records are not affected. "
+    "To rebuild the index, run: python knowledge/ingest.py"
+)
 
 _collection: chromadb.Collection | None = None
 
@@ -42,23 +48,40 @@ def get_or_create_collection() -> chromadb.Collection:
     if _collection is not None:
         return _collection
 
-    VECTORSTORE_PATH.mkdir(parents=True, exist_ok=True)
-    t0     = time.perf_counter()
-    client = chromadb.PersistentClient(
-        path=str(VECTORSTORE_PATH),
-        settings=Settings(anonymized_telemetry=False),
-    )
+    # Opening a missing store would create an empty one, so look first.
+    if not (VECTORSTORE_PATH / "chroma.sqlite3").exists():
+        raise RuntimeError(EMPTY_MESSAGE)
 
-    existing = [c.name for c in client.list_collections()]
-    if COLLECTION_NAME not in existing:
+    try:
+        import chromadb
+        from chromadb.config import Settings
+    except ImportError as exc:
         raise RuntimeError(
-            "Vector store is empty. Run: python knowledge/ingest.py"
-        )
+            "chromadb is not installed. Run: pip install -r requirements.txt"
+        ) from exc
 
-    _collection = client.get_collection(name=COLLECTION_NAME)
+    # Telemetry is off, but this version still logs an error about it on each call.
+    logging.getLogger("chromadb.telemetry").setLevel(logging.CRITICAL)
+
+    t0 = time.perf_counter()
+    try:
+        client = chromadb.PersistentClient(
+            path=str(VECTORSTORE_PATH),
+            settings=Settings(anonymized_telemetry=False),
+        )
+        existing   = [getattr(c, "name", c) for c in client.list_collections()]
+        collection = client.get_collection(name=COLLECTION_NAME) if COLLECTION_NAME in existing else None
+        documents  = collection.count() if collection is not None else 0
+    except Exception as exc:
+        logger.exception("Vector store could not be opened")
+        raise RuntimeError(DAMAGED_MESSAGE) from exc
+
+    if not documents:
+        raise RuntimeError(EMPTY_MESSAGE)
+    _collection = collection
     logger.info(
         f"ChromaDB loaded in {(time.perf_counter()-t0)*1000:.0f}ms "
-        f"({_collection.count()} docs)."
+        f"({documents} docs)."
     )
     return _collection
 
@@ -130,10 +153,9 @@ def format_context_for_llm(chunks: list[dict[str, Any]]) -> str:
 
     lines = ["KNOWLEDGE BASE:"]
     for i, c in enumerate(chunks, 1):
-        conf_pct = int(c.get("confidence_score", 0) * 100)
         lines.append(
             f"[{i}] {c['disease_name']} / {c.get('source_section','Info')} "
-            f"({conf_pct}% | {c['source_title']})"
+            f"({c['source_title']})"
         )
         text = c["text"]
         if len(text) > 400:

@@ -3,17 +3,19 @@
 Farm Risk Intelligence
 
 Computes a transparent Farm Risk Score from existing pipeline outputs.
-No new AI, only summarises what the triage engine and LLM already produced.
+No new AI, only summarises what the triage engine already produced. The score is a
+fixed formula for setting priorities. It has not been calibrated against real farms.
 
 Score formula (max 100):
     Severity          critical=40  moderate=20  low=10
-    Confidence        high=20      medium=12     low=5
+    Match strength    high=20      medium=12     low=5
     Matched symptoms  min(symptoms * 5, 15)
     Vet referral      +15 if required
     Contagious flag   +10 if disease is known contagious (from severity critical)
 """
 
 from __future__ import annotations
+from html import escape
 from typing import Any
 import streamlit as st
 
@@ -68,9 +70,9 @@ def compute_risk_score(result: dict[str, Any]) -> dict[str, Any]:
     conf_val    = conf_scores.get(confidence, 0)
     score      += conf_val
     if conf_val >= 12:
-        reasons.append(f"Multiple symptom matches confirmed with {confidence} confidence")
+        reasons.append("The reported signs fit this condition well")
     elif conf_val > 0:
-        reasons.append(f"Partial symptom match with {confidence} confidence")
+        reasons.append("Few signs support this condition")
 
     # Symptom count component (max 15)
     sym_val = min(len(symptoms) * 5, 15)
@@ -89,7 +91,7 @@ def compute_risk_score(result: dict[str, Any]) -> dict[str, Any]:
     # Critical diseases in vetdb are all contagious
     if severity == "critical":
         score  += 10
-        reasons.append(f"{disease} is highly contagious — flock-wide spread is possible")
+        reasons.append(f"{disease} can spread through a flock")
 
     score = min(score, 100)
 
@@ -197,13 +199,13 @@ def render_risk_panel(result: dict[str, Any]) -> None:
         f'<div style="display:flex;align-items:flex-start;gap:0.5rem;'
         f'padding:0.3rem 0;font-size:0.82rem;color:var(--text-700);">'
         f'<span style="color:{score_colour};margin-top:0.15rem;">&#8226;</span>'
-        f'<span>{r}</span></div>'
+        f'<span>{escape(r)}</span></div>'
         for r in risk["reasons"]
     )
 
     st.markdown(
         f'<div class="assessment-card {("critical" if risk["score"] >= 50 else "moderate" if risk["score"] >= 25 else "low")}">'
-        f'<div class="ac-label">Farm Risk Assessment</div>'
+        f'<div class="ac-label">Farm Risk Priority Score</div>'
         f'<div style="display:flex;align-items:baseline;gap:0.75rem;margin:0.4rem 0;">'
         f'<div style="font-size:2rem;font-weight:800;color:{score_colour};line-height:1;">'
         f'{risk["score"]}<span style="font-size:1rem;font-weight:400;color:var(--text-500);">/100</span>'
@@ -233,7 +235,8 @@ def render_risk_panel(result: dict[str, Any]) -> None:
 
     st.markdown(
         f'<div class="assessment-card info" style="margin-top:0.75rem;">'
-        f'<div class="ac-label">Estimated Farm Impact</div>'
+        f'<div class="ac-label">Typical Impact at This Severity</div>'
+        f'<div class="ac-body" style="font-size:0.78rem;color:var(--text-500);">General guide for the severity level. Not a forecast for your farm.</div>'
         f'<div style="margin-top:0.4rem;">{impact_rows}</div>'
         f'</div>',
         unsafe_allow_html=True,

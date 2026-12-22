@@ -50,3 +50,15 @@ Thumbs.db
 # Uploads / temp
 /tmp/
 *.tmp
+
+
+# Farm data backups
+backups/
+*.db
+*.db-wal
+*.db-shm
+
+# Test output
+.coverage
+.pytest_cache/
+.ruff_cache/

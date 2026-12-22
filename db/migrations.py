@@ -6,7 +6,6 @@ Runs schema.sql idempotently on every startup.
 from __future__ import annotations
 import logging
 import sqlite3
-import sys
 from pathlib import Path
 
 logger  = logging.getLogger(__name__)

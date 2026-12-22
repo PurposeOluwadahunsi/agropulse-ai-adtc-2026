@@ -8,13 +8,16 @@ import os
 import time
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 # Force offline mode BEFORE importing/initialising model components.
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 os.environ["HF_DATASETS_OFFLINE"] = "1"
 os.environ["HF_HUB_OFFLINE"] = "1"
 
-from sentence_transformers import SentenceTransformer
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +47,8 @@ def _find_local_model() -> Path:
         raise RuntimeError(
             f"Local embedding model was not found at:\n{MODEL_DIR}\n\n"
             "The all-MiniLM-L6-v2 model must be downloaded before "
-            "running AgroPulse AI offline."
+            "running AgroPulse AI offline. While online, run: "
+            "python scripts/download_embedding_model.py"
         )
 
     snapshots = [
@@ -74,6 +78,15 @@ def get_embedder() -> SentenceTransformer:
     t0 = time.perf_counter()
 
     local_model = _find_local_model()
+
+    # Imported here because it loads PyTorch, which takes several seconds and
+    # hundreds of MB. Farm pages do not need it.
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError as exc:
+        raise RuntimeError(
+            "sentence-transformers is not installed. Run: pip install -r requirements.txt"
+        ) from exc
 
     logger.info(
         f"Loading offline embedding model from: {local_model}"
