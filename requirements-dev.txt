@@ -1,0 +1,4 @@
+# Tools for running the tests. The AI packages in requirements.txt are
+# optional for the test suite: tests/conftest.py stubs any that are missing.
+pytest==8.3.5
+ruff==0.11.13

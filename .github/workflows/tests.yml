@@ -1,0 +1,31 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      # Only the light packages are installed. The AI packages are several GB
+      # and the tests replace them, so no model is downloaded or run here.
+      - name: Install light dependencies
+        run: |
+          grep -E '^(streamlit|numpy|pandas|plotly|reportlab)==' requirements.txt > ci-requirements.txt
+          pip install -r ci-requirements.txt -r requirements-dev.txt
+      - name: Check for syntax errors and undefined names
+        run: ruff check --select E9,F63,F7,F82 .
+      - name: Run tests
+        run: pytest -q
