@@ -9,6 +9,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+# Allow `python knowledge/ingest.py` to find the `core` package.
+_ROOT = str(Path(__file__).resolve().parent.parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
 import chromadb
 from chromadb.config import Settings
 
@@ -141,7 +146,9 @@ def _split_text(text, chunk_size, overlap):
         end = start + chunk_size
         if end < len(text):
             boundary = text.rfind(" ", start, end)
-            if boundary > start:
+            # Ignore a boundary inside the overlap: stepping back from it would
+            # never advance, which hung on very long unbroken strings.
+            if boundary - overlap > start:
                 end = boundary
         chunk = text[start:end].strip()
         if chunk:

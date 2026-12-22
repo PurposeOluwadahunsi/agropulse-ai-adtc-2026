@@ -22,6 +22,7 @@ import logging
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 from core.triage  import triage, TriageResult
 from core.rag     import retrieve, format_context_for_llm
@@ -31,6 +32,9 @@ from core.logbook import Logbook, LogEntry
 # ─────────────────────────────────────────────
 # Logging
 # ─────────────────────────────────────────────
+# logs/ must exist before FileHandler opens its file.
+Path("logs").mkdir(exist_ok=True)
+
 logging.basicConfig(
     level=logging.WARNING,          # Suppress info noise in terminal demo
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -39,10 +43,6 @@ logging.basicConfig(
         logging.StreamHandler(sys.stderr),
     ],
 )
-
-# Make sure logs/ directory exists
-from pathlib import Path
-Path("logs").mkdir(exist_ok=True)
 
 logger = logging.getLogger(__name__)
 
