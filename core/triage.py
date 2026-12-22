@@ -26,6 +26,14 @@ logger = logging.getLogger(__name__)
 VETDB_PATH           = Path(__file__).parent.parent / "knowledge" / "vetdb.json"
 CONFIDENCE_THRESHOLD = 4
 DISTINGUISHING_BONUS = 3   # Extra weight for distinguishing symptoms
+SHORT_TERM_MAX_LEN   = 4   # Terms this short ("ND", "roup") must match whole words
+
+# vetdb.json uses British spelling; farmers and Whisper often use American.
+SPELLING_VARIANTS = {
+    "diarrhea":   "diarrhoea",
+    "anemi":      "anaemi",
+    "hemorrhag":  "haemorrhag",
+}
 
 
 @dataclass
@@ -109,7 +117,22 @@ class TriageEngine:
         text = text.lower()
         text = re.sub(r"[^\w\s]", " ", text)
         text = re.sub(r"\s+", " ", text)
+        for american, british in SPELLING_VARIANTS.items():
+            text = re.sub(rf"\b{american}", british, text)
         return text.strip()
+
+    @staticmethod
+    def _contains_term(query_norm: str, term_norm: str) -> bool:
+        """
+        Check whether an alias or keyword appears in the query.
+
+        Short terms must match as whole words. As plain substrings, "nd"
+        (Newcastle) matches "and", "eds" matches "feeds" and "roup" matches
+        "group", which skews results towards the wrong disease.
+        """
+        if len(term_norm) <= SHORT_TERM_MAX_LEN:
+            return re.search(rf"\b{re.escape(term_norm)}\b", query_norm) is not None
+        return term_norm in query_norm
 
     def _score_disease(
         self,
@@ -149,14 +172,14 @@ class TriageEngine:
         # Alias matching
         for alias in aliases:
             alias_norm = self._normalise(alias)
-            if alias_norm in query_norm and alias not in matched:
+            if self._contains_term(query_norm, alias_norm) and alias not in matched:
                 total_score += 3
                 matched.append(f"alias:{alias}")
 
         # Confidence keyword bonus
         for kw in confidence_kws:
             kw_norm = self._normalise(kw)
-            if kw_norm in query_norm:
+            if self._contains_term(query_norm, kw_norm):
                 total_score += 2
 
         return total_score, matched, dist_matched
