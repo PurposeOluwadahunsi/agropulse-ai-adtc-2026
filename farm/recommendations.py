@@ -66,7 +66,7 @@ def get_recommendations(history: list[dict]) -> list[Recommendation]:
 
     # Egg production
     today_e = db.egg_today(); weekly_avg = db.egg_weekly_avg()
-    if weekly_avg > 0 and today_e < weekly_avg * 0.7:
+    if weekly_avg > 0 and db.egg_logged_today() and today_e < weekly_avg * 0.7:
         recs.append(Recommendation(
             title="Egg Production Drop",
             body=f"Today's production ({today_e}) is significantly below the weekly average ({weekly_avg}).",
@@ -107,8 +107,8 @@ def _mortality_trend() -> str:
     from db.migrations import get_connection
     conn = get_connection()
     today = date.today()
-    w1_start = (today - timedelta(days=7)).isoformat()
-    w2_start = (today - timedelta(days=14)).isoformat()
+    w1_start = (today - timedelta(days=6)).isoformat()
+    w2_start = (today - timedelta(days=13)).isoformat()
     w1 = conn.execute("SELECT COALESCE(SUM(count),0) FROM mortality WHERE date>=?", (w1_start,)).fetchone()[0]
     w2 = conn.execute("SELECT COALESCE(SUM(count),0) FROM mortality WHERE date>=? AND date<?", (w2_start, w1_start)).fetchone()[0]
     conn.close()
@@ -172,27 +172,18 @@ def mortality_intelligence() -> dict:
 
 def egg_intelligence() -> dict:
     """Egg production comparison."""
-    from db.migrations import get_connection
-    from datetime import date, timedelta
-    conn = get_connection()
-    today_str  = date.today().isoformat()
-    week_ago   = (date.today() - timedelta(days=7)).isoformat()
-    month_ago  = (date.today() - timedelta(days=30)).isoformat()
-
-    today_e = db.egg_today()
-    week_avg = conn.execute("SELECT COALESCE(AVG(egg_count),0) FROM egg_production WHERE date>=?", (week_ago,)).fetchone()[0]
-    month_avg = conn.execute("SELECT COALESCE(AVG(egg_count),0) FROM egg_production WHERE date>=?", (month_ago,)).fetchone()[0]
-    conn.close()
-
-    week_avg  = round(week_avg, 1)
-    month_avg = round(month_avg, 1)
+    today_e   = db.egg_today()
+    logged    = db.egg_logged_today()
+    week_avg  = round(db.egg_daily_avg(7), 1)
+    month_avg = round(db.egg_daily_avg(30), 1)
 
     def pct(a, b): return round((a - b) / b * 100, 1) if b > 0 else 0
 
-    w_diff = pct(today_e, week_avg)
-    m_diff = pct(today_e, month_avg)
+    w_diff = pct(today_e, week_avg) if logged else 0
+    m_diff = pct(today_e, month_avg) if logged else 0
 
-    if w_diff >= 5:   trend, rec = "Above Average", "Maintain current feeding schedule."
+    if not logged:    trend, rec = "Not Recorded Today", "Record today's egg count to compare it with the average."
+    elif w_diff >= 5:   trend, rec = "Above Average", "Maintain current feeding schedule."
     elif w_diff <= -10: trend, rec = "Below Average", "Review feed quality, lighting, and flock health."
     else:             trend, rec = "Stable",        "Egg production is consistent."
 

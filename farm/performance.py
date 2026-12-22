@@ -1,5 +1,5 @@
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import farm.db as db
 from core.biosecurity import compute_biosecurity_score
 
@@ -60,7 +60,9 @@ def compute_performance(history: list[dict]) -> PerformanceReport:
 
     # Egg production (max -15)
     today_e = db.egg_today(); weekly_avg = db.egg_weekly_avg()
-    if weekly_avg > 0 and today_e < weekly_avg * 0.7:
+    if weekly_avg > 0 and not db.egg_logged_today():
+        reasons.append("Today's egg production is not recorded yet.")
+    elif weekly_avg > 0 and today_e < weekly_avg * 0.7:
         score -= 15; reasons.append("Egg production significantly below weekly average.")
         recs.append("Review feed quality and flock health.")
     elif today_e > 0:

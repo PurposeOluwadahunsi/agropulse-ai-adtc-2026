@@ -1,9 +1,9 @@
 from __future__ import annotations
+from html import escape
 from typing import Any
 import streamlit as st
 from core.outbreak   import detect_outbreaks, get_weekly_case_count
 from core.biosecurity import compute_biosecurity_score
-from ui.risk import compute_risk_score
 
 def render_outbreak_panel(entries: list[dict[str, Any]]) -> None:
     from ui.components import section_header
@@ -16,12 +16,12 @@ def render_outbreak_panel(entries: list[dict[str, Any]]) -> None:
 
     for alert in report.alerts:
         cls  = "critical" if alert.alert_level == "critical" else "moderate"
-        recs = "".join(f'<div style="padding:0.2rem 0;font-size:0.82rem;color:var(--text-700);">&#8226; {r}</div>' for r in alert.recommendations)
+        recs = "".join(f'<div style="padding:0.2rem 0;font-size:0.82rem;color:var(--text-700);">&#8226; {escape(r)}</div>' for r in alert.recommendations)
         st.markdown(
             f'<div class="assessment-card {cls}">'
-            f'<div class="ac-label">Possible {alert.disease} Cluster</div>'
-            f'<div class="ac-value" style="font-size:1rem;">{alert.case_count} similar consultations detected &nbsp;|&nbsp; {alert.similarity} similarity</div>'
-            f'<div style="margin-top:0.5rem;font-size:0.78rem;color:var(--text-500);">Last seen: {alert.latest_timestamp} &nbsp;|&nbsp; Window: {report.window_days} days</div>'
+            f'<div class="ac-label">Possible {escape(alert.disease)} Cluster</div>'
+            f'<div class="ac-value" style="font-size:1rem;">{alert.case_count} consultations matched this condition</div>'
+            f'<div style="margin-top:0.5rem;font-size:0.78rem;color:var(--text-500);">Last seen: {alert.latest_timestamp} &nbsp;|&nbsp; Window: {report.window_days} days &nbsp;|&nbsp; Consultations, not confirmed cases</div>'
             f'<div style="margin-top:0.6rem;"><div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-500);margin-bottom:0.3rem;">Recommendations</div>{recs}</div>'
             f'</div>', unsafe_allow_html=True)
 
@@ -60,7 +60,6 @@ def render_health_timeline(entries: list[dict[str, Any]]) -> None:
         disease  = e.get("disease_hit") or "No match"
         severity = e.get("severity") or ""
         ts       = e.get("timestamp", "—")
-        ms       = e.get("response_ms")
         vet      = e.get("vet_needed", 0)
         badge    = sev_badge(severity) if severity else ""
 
@@ -75,9 +74,9 @@ def render_health_timeline(entries: list[dict[str, Any]]) -> None:
             f'{connector}</div>'
             f'<div class="assessment-card info" style="flex:1;margin-bottom:0.4rem;padding:0.7rem 0.9rem;">'
             f'<div style="display:flex;justify-content:space-between;align-items:center;">'
-            f'<div style="font-size:0.78rem;font-weight:600;color:var(--text-900);">{disease}</div>'
+            f'<div style="font-size:0.78rem;font-weight:600;color:var(--text-900);">{escape(disease)}</div>'
             f'{badge}</div>'
-            f'<div style="font-size:0.72rem;color:var(--text-500);margin-top:0.2rem;">{ts} &nbsp;|&nbsp; Risk: {risk_score}/100{"&nbsp;|&nbsp; Vet referral" if vet else ""}</div>'
+            f'<div style="font-size:0.72rem;color:var(--text-500);margin-top:0.2rem;">{escape(ts)} &nbsp;|&nbsp; Risk: {risk_score}/100{"&nbsp;|&nbsp; Vet referral" if vet else ""}</div>'
             f'</div></div>',
             unsafe_allow_html=True)
 
@@ -88,7 +87,6 @@ def render_trend_analytics(entries: list[dict[str, Any]], stats: dict[str, Any])
 
     total      = stats.get("total_queries", 0)
     breakdown  = stats.get("disease_breakdown", {})
-    top_dis    = max(breakdown, key=breakdown.get) if breakdown else "—"
     vet_refs   = stats.get("vet_referrals", 0)
     weekly     = get_weekly_case_count(entries)
     avg_risk   = _average_risk(entries)
@@ -107,7 +105,7 @@ def render_trend_analytics(entries: list[dict[str, Any]], stats: dict[str, Any])
             pct = int(count / total * 100) if total else 0
             st.markdown(
                 f'<div style="display:flex;align-items:center;gap:0.75rem;padding:0.45rem 0;border-bottom:1px solid var(--border);font-size:0.84rem;">'
-                f'<span style="min-width:200px;color:var(--text-700);">{disease}</span>'
+                f'<span style="min-width:200px;color:var(--text-700);">{escape(disease)}</span>'
                 f'<div style="flex:1;background:var(--border);border-radius:3px;height:6px;">'
                 f'<div style="width:{pct}%;background:var(--green-500);height:100%;border-radius:3px;"></div></div>'
                 f'<span style="min-width:35px;text-align:right;font-weight:600;color:var(--text-900);">{count}</span>'

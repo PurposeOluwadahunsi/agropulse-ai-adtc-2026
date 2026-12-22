@@ -9,6 +9,20 @@ def today() -> str:
 def days_ago(n: int) -> str:
     return (date.today() - timedelta(days=n)).isoformat()
 
+
+def _update(table: str, allowed: frozenset[str], id: int, values: dict) -> None:
+    """Column names cannot be SQL parameters, so only known ones are accepted."""
+    if not values: return
+    unknown = set(values) - allowed
+    if unknown:
+        raise ValueError(f"Unknown column(s) for {table}: {', '.join(sorted(unknown))}")
+    sets = ",".join(f"{k}=?" for k in values)
+    conn = get_connection()
+    with conn:
+        conn.execute(f"UPDATE {table} SET {sets},updated_at=datetime('now','localtime') WHERE id=?",
+                     [*values.values(), id])
+    conn.close()
+
 #  Livestock 
 
 def ls_all() -> list[dict]:
@@ -25,13 +39,7 @@ def ls_add(bird_type, breed, quantity, age_weeks, pen, date_added, supplier, not
     conn.close()
 
 def ls_update(id, **kw):
-    if not kw: return
-    sets = ",".join(f"{k}=?" for k in kw)
-    conn = get_connection()
-    with conn:
-        conn.execute(f"UPDATE livestock SET {sets},updated_at=datetime('now','localtime') WHERE id=?",
-                     list(kw.values())+[id])
-    conn.close()
+    _update("livestock", frozenset("bird_type breed quantity age_weeks pen date_added supplier notes".split()), id, kw)
 
 def ls_delete(id):
     conn = get_connection()
@@ -77,12 +85,12 @@ def mort_today() -> int:
 
 def mort_week() -> int:
     conn = get_connection()
-    r = conn.execute("SELECT COALESCE(SUM(count),0) FROM mortality WHERE date>=?;", (days_ago(7),)).fetchone()[0]
+    r = conn.execute("SELECT COALESCE(SUM(count),0) FROM mortality WHERE date>=?;", (days_ago(6),)).fetchone()[0]
     conn.close(); return r
 
 def mort_month() -> int:
     conn = get_connection()
-    r = conn.execute("SELECT COALESCE(SUM(count),0) FROM mortality WHERE date>=?;", (days_ago(30),)).fetchone()[0]
+    r = conn.execute("SELECT COALESCE(SUM(count),0) FROM mortality WHERE date>=?;", (days_ago(29),)).fetchone()[0]
     conn.close(); return r
 
 def mort_rate() -> float:
@@ -114,13 +122,7 @@ def feed_add(name, feed_type, quantity_kg, supplier, purchase_date, daily_usage_
     conn.close()
 
 def feed_update(id, **kw):
-    if not kw: return
-    sets = ",".join(f"{k}=?" for k in kw)
-    conn = get_connection()
-    with conn:
-        conn.execute(f"UPDATE feed_inventory SET {sets},updated_at=datetime('now','localtime') WHERE id=?",
-                     list(kw.values())+[id])
-    conn.close()
+    _update("feed_inventory", frozenset("name feed_type quantity_kg supplier purchase_date daily_usage_kg notes".split()), id, kw)
 
 def feed_delete(id):
     conn = get_connection()
@@ -154,13 +156,7 @@ def med_add(name, quantity, unit, expiry_date, purpose, supplier, notes):
     conn.close()
 
 def med_update(id, **kw):
-    if not kw: return
-    sets = ",".join(f"{k}=?" for k in kw)
-    conn = get_connection()
-    with conn:
-        conn.execute(f"UPDATE medication SET {sets},updated_at=datetime('now','localtime') WHERE id=?",
-                     list(kw.values())+[id])
-    conn.close()
+    _update("medication", frozenset("name quantity unit expiry_date purpose supplier notes".split()), id, kw)
 
 def med_delete(id):
     conn = get_connection()
@@ -169,7 +165,6 @@ def med_delete(id):
 
 def med_alerts() -> dict:
     """Return expired, expiring_soon (<=7 days), low_stock (<=10 units)."""
-    from datetime import datetime
     meds = med_all()
     today_str = today()
     soon_str  = (date.today() + timedelta(days=7)).isoformat()
@@ -251,7 +246,18 @@ def egg_today() -> int:
     r = conn.execute("SELECT COALESCE(SUM(egg_count),0) FROM egg_production WHERE date=?;", (today(),)).fetchone()[0]
     conn.close(); return r
 
-def egg_weekly_avg() -> int:
+def egg_logged_today() -> bool:
+    """False until something is recorded for today, so "no entry yet" is not read as "no eggs"."""
     conn = get_connection()
-    r = conn.execute("SELECT COALESCE(AVG(egg_count),0) FROM egg_production WHERE date>=?;", (days_ago(7),)).fetchone()[0]
-    conn.close(); return int(r)
+    r = conn.execute("SELECT 1 FROM egg_production WHERE date=? LIMIT 1;", (today(),)).fetchone()
+    conn.close(); return r is not None
+
+def egg_daily_avg(days: int) -> float:
+    """Average eggs per recorded day. Several entries on one day count as one day."""
+    conn = get_connection()
+    r = conn.execute("SELECT COALESCE(AVG(total),0) FROM (SELECT SUM(egg_count) AS total FROM egg_production "
+                     "WHERE date>=? GROUP BY date);", (days_ago(days - 1),)).fetchone()[0]
+    conn.close(); return float(r)
+
+def egg_weekly_avg() -> int:
+    return int(egg_daily_avg(7))

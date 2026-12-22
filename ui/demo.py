@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 import streamlit as st
-from ui.navigation import set_active_page
 
 
 DEMO_CASES = [
@@ -102,9 +101,9 @@ def render_demo_page(on_select_case) -> None:
     st.markdown(
         '<div class="about-section" style="margin-bottom:1rem;">'
         '<h3>Experience AgroPulse AI</h3>'
-        '<p>Select a pre-written case below to see AgroPulse AI analyse a real-world '
-        'poultry health scenario. No typing required — click <strong>Run This Case</strong> '
-        'and the full AI pipeline will run automatically.</p>'
+        '<p>Select a pre-written case below to see AgroPulse AI analyse a '
+        'poultry health scenario. No typing required — choose a case, then click '
+        '<strong>Analyze Case</strong> on the next page. These are invented examples, not real farm records.</p>'
         '</div>',
         unsafe_allow_html=True,
     )

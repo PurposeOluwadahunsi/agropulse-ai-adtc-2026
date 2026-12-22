@@ -140,7 +140,7 @@ def render_mortality_page() -> None:
     rows = ""
     for r in records[:20]:
         rows += (f'<div class="hist-row" style="grid-template-columns:110px 1fr 60px 1fr 60px;">'
-                 f'<span>{r["date"]}</span><span>{r["bird_type"]}</span><span>{r["count"]}</span>'
+                 f'<span>{escape(r["date"])}</span><span>{escape(r["bird_type"])}</span><span>{r["count"]}</span>'
                  f'<span>{escape(r["possible_cause"] or "—")}</span><span>ID:{r["id"]}</span></div>')
     st.markdown(header+rows+"</div>", unsafe_allow_html=True)
 
@@ -196,14 +196,16 @@ def render_feed_page() -> None:
             f'<div class="assessment-card {cls}">'
             f'<div style="display:flex;justify-content:space-between;align-items:center;">'
             f'<div><div class="ac-value" style="font-size:0.95rem;">{escape(f["name"])}</div>'
-            f'<div style="font-size:0.78rem;color:var(--text-500);">{f["feed_type"]} | {f["quantity_kg"]} kg in stock</div></div>'
+            f'<div style="font-size:0.78rem;color:var(--text-500);">{escape(f["feed_type"])} | {f["quantity_kg"]} kg in stock</div></div>'
             f'<div style="text-align:right;font-size:0.82rem;font-weight:600;">{days_str}</div>'
             f'</div></div>', unsafe_allow_html=True)
 
     with st.expander("Adjust Stock / Delete"):
         ids = [f["id"] for f in feeds]
         sel_id = st.selectbox("Select feed", ids, format_func=lambda x: next((f["name"] for f in feeds if f["id"]==x),""))
-        new_qty = st.number_input("New quantity (kg)", min_value=0.0, value=0.0)
+        # Start from the current stock. Starting from 0 wiped the stock on a careless click.
+        current = float(next((f["quantity_kg"] for f in feeds if f["id"]==sel_id), 0.0))
+        new_qty = st.number_input("New quantity (kg)", min_value=0.0, value=max(0.0, current), key=f"new_qty_{sel_id}")
         c1,c2 = st.columns(2)
         with c1:
             if st.button("Update Quantity", use_container_width=True):
@@ -264,7 +266,7 @@ def render_medication_page() -> None:
             f'<div class="assessment-card {cls}">'
             f'<div style="display:flex;justify-content:space-between;">'
             f'<div><div class="ac-value" style="font-size:0.95rem;">{escape(m["name"])}</div>'
-            f'<div style="font-size:0.78rem;color:var(--text-500);">{escape(m["purpose"] or "General")} | {m["quantity"]} {m["unit"]} | Exp: {exp or "—"}</div></div>'
+            f'<div style="font-size:0.78rem;color:var(--text-500);">{escape(m["purpose"] or "General")} | {m["quantity"]} {escape(m["unit"])} | Exp: {escape(exp or "—")}</div></div>'
             f'<span class="sev-badge {"sev-critical" if cls=="critical" else "sev-moderate" if cls=="moderate" else "sev-low"}">{badge}</span>'
             f'</div></div>', unsafe_allow_html=True)
 
@@ -320,8 +322,8 @@ def render_vaccination_page() -> None:
         cls   = status_cls.get(v["status"],"sev-unknown")
         rows += (f'<div class="hist-row" style="grid-template-columns:1fr 1fr 110px 90px 80px;">'
                  f'<span>{escape(v["vaccine"])}</span><span>{escape(v["bird_group"] or "—")}</span>'
-                 f'<span>{v["scheduled_date"]}</span>'
-                 f'<span><span class="sev-badge {cls}">{v["status"].upper()}</span></span>'
+                 f'<span>{escape(v["scheduled_date"])}</span>'
+                 f'<span><span class="sev-badge {cls}">{escape(v["status"].upper())}</span></span>'
                  f'<span>ID:{v["id"]}</span></div>')
     st.markdown(header+rows+"</div>", unsafe_allow_html=True)
 
@@ -364,8 +366,11 @@ def render_egg_page() -> None:
                 e_sold  = st.number_input("Sold", min_value=0, value=0)
             e_notes = st.text_area("Notes", height=60)
             if st.form_submit_button("Log", use_container_width=True):
-                db.egg_add(str(e_date),e_count,e_broke,e_sold,e_notes)
-                st.success("Logged."); st.rerun()
+                if e_broke > e_count:
+                    st.warning("Broken eggs cannot be more than total eggs.")
+                else:
+                    db.egg_add(str(e_date),e_count,e_broke,e_sold,e_notes)
+                    st.success("Logged."); st.rerun()
 
     records = db.egg_all()
     if not records:
@@ -378,7 +383,7 @@ def render_egg_page() -> None:
     rows = ""
     for r in records:
         rows += (f'<div class="hist-row" style="grid-template-columns:110px 80px 70px 70px 1fr;">'
-                 f'<span>{r["date"]}</span><span>{r["egg_count"]}</span>'
+                 f'<span>{escape(r["date"])}</span><span>{r["egg_count"]}</span>'
                  f'<span>{r["broken"]}</span><span>{r["sold"]}</span>'
                  f'<span>{escape(r["notes"] or "—")}</span></div>')
     st.markdown(header+rows+"</div>", unsafe_allow_html=True)

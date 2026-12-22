@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import farm.db as db
 from farm.performance import compute_performance
 from core.biosecurity import compute_biosecurity_score
-from farm.recommendations import _mortality_trend, egg_intelligence
+from farm.recommendations import egg_intelligence
 
 
 @dataclass
@@ -63,7 +63,9 @@ def get_daily_summary(history: list[dict]) -> DailySummary:
 
     # Egg production
     ei = egg_intelligence()
-    if ei["today"] > 0 or ei["week_avg"] > 0:
+    if ei["week_avg"] > 0 and not db.egg_logged_today():
+        lines.append(f"Today's egg production is not recorded yet ({ei['week_avg']} weekly average).")
+    elif ei["today"] > 0 or ei["week_avg"] > 0:
         lines.append(f"Egg production is {ei['trend'].lower()} ({ei['today']} today vs {ei['week_avg']} weekly average).")
 
     # Biosecurity

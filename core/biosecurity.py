@@ -1,6 +1,6 @@
 """core/biosecurity.py — Biosecurity score from consultation history."""
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -16,10 +16,8 @@ def compute_biosecurity_score(entries: list[dict[str, Any]]) -> BiosecurityRepor
     if not entries:
         return BiosecurityReport(score=100, status="No Data", status_css="sev-unknown", reasons=["No consultation history available."], recommendations=["Run your first consultation to begin tracking biosecurity."])
 
-    total        = len(entries)
     critical     = sum(1 for e in entries if e.get("severity") == "critical")
     vet_refs     = sum(1 for e in entries if e.get("vet_needed"))
-    no_match     = sum(1 for e in entries if not e.get("disease_hit"))
     cutoff       = datetime.now() - timedelta(days=30)
     recent_crit  = sum(1 for e in entries if e.get("severity") == "critical" and e.get("timestamp") and _parse_ts(e["timestamp"]) >= cutoff)
 
