@@ -4,28 +4,49 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.10", "3.12"]
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12"]
+        include:
+          # Many users run Windows, where file handling differs
+          - os: windows-latest
+            python-version: "3.11"
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      # Only the light packages are installed. The AI packages are several GB
-      # and the tests replace them, so no model is downloaded or run here.
+      # The AI packages are several GB. The tests replace them, so no model is
+      # downloaded or run here. See full-check.yml for the real ones.
       - name: Install light dependencies
         run: |
-          grep -E '^(streamlit|numpy|pandas|plotly|reportlab)==' requirements.txt > ci-requirements.txt
-          pip install -r ci-requirements.txt -r requirements-dev.txt
+          grep -E '^(streamlit|numpy|pandas|plotly|reportlab|pypdf|scipy)==' requirements.txt > light.txt
+          pip install -r light.txt -c constraints.txt
+          pip install -r requirements-dev.txt
       - name: Check for syntax errors and undefined names
-        run: ruff check --select E9,F63,F7,F82 .
+        run: ruff check --output-format=github .
       - name: Run tests
-        run: pytest -q
+        run: pytest --cov=core --cov=db --cov=farm --cov=ui --cov=voice --cov-report=term
+      - name: Triage evaluation report is up to date
+        run: python scripts/evaluate_triage.py --check
