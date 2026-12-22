@@ -1,15 +1,18 @@
 # Dependencies
 # Python 3.10 - 3.12 (numpy 1.26.4 has no prebuilt wheels for 3.13+)
+#
+# Install with the tested versions of all indirect packages as well:
+#     pip install -r requirements.txt -c constraints.txt
 
 # Core framework
-streamlit==1.35.0
+streamlit==1.54.0
 
-# LLM
+# LLM (local Ollama server)
 ollama==0.2.1
 
 # RAG / Embeddings
-chromadb==0.5.3
-sentence-transformers==3.0.1
+chromadb==0.5.4
+sentence-transformers==5.6.0
 
 # Voice
 openai-whisper==20250625
@@ -20,9 +23,6 @@ scipy==1.13.1
 pypdf==6.21.4
 
 # Utilities
-python-dotenv==1.0.1
-pydantic==2.7.4
-loguru==0.7.2
 numpy==1.26.4
 
 # Analytics
@@ -34,6 +34,3 @@ reportlab==4.2.0
 
 # Text-to-speech
 pyttsx3==2.90
-
-# System diagnostics 
-psutil==5.9.8
