@@ -1,0 +1,3 @@
+# Keep the app offline: do not send usage statistics to Streamlit.
+[browser]
+gatherUsageStats = false
