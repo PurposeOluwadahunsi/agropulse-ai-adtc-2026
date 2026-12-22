@@ -114,8 +114,6 @@ Farmer input (text or voice)
 |---|---|
 | UI | Streamlit |
 | LLM | Phi-3 Mini via Ollama |
-| Model format | GGUF |
-| Runtime requirement | llama.cpp |
 | Embeddings | sentence-transformers |
 | Vector store | ChromaDB |
 | Database | SQLite |
@@ -126,18 +124,23 @@ Farmer input (text or voice)
 
 ### Model and ADTC Runtime Compliance
 
-The submission uses a **GGUF-format Phi-3 Mini model**. The ADTC submission metadata specifies `llama.cpp` as the required model runtime and `GGUF` as the model format.
+This repository involves two different language models. They are not interchangeable:
 
-The application uses Ollama locally to manage and serve the model during development and demonstration. The repository does not commit the model weights; the submission's `download_model.sh` is responsible for obtaining the model into the `model/` directory.
+| Model | Used by | How to get it |
+|---|---|---|
+| **Phi-3 Mini** (`phi3:mini`) | The application (`app.py`, `main.py`), through Ollama | `ollama pull phi3:mini` |
+| **SmolLM2-135M-Instruct** (GGUF, Q4_K_M) | The ADTC benchmark submission only, through llama.cpp, as declared in `metadata.json` | `bash download_model.sh` |
 
-The local model was verified to expose a GGUF weight file through the installed Ollama model configuration.
+The application does not load the SmolLM2 file. The benchmark figures in `REPORT.md` describe SmolLM2, not the speed of the application with Phi-3 Mini.
+
+Model weights are not committed to the repository.
 
 ## Offline-First Design
 
 AgroPulse AI is designed to operate without internet access after the required models and dependencies have been installed.
 
 - The LLM runs locally
-- Embeddings are cached and used locally
+- The embedding model is loaded from `models/` and never downloaded at runtime
 - ChromaDB is local
 - SQLite stores farm data locally
 - Whisper runs locally after its model has been downloaded
@@ -150,9 +153,12 @@ For evaluation, all external downloads should be completed before the offline in
 
 ### Prerequisites
 
-- Python 3.10 or later
-- Ollama installed for the development/demo setup
-- Sufficient RAM for the local model and application
+- Python 3.10, 3.11 or 3.12 (3.13 is not supported by the pinned NumPy version)
+- [Ollama](https://ollama.com), required to start the application
+- About 3.5 GB of free RAM for Phi-3 Mini, plus the application itself
+- Several GB of disk space for PyTorch and the models
+- For voice input only: FFmpeg, and on Linux the PortAudio library (`libportaudio2`)
+- For voice output on Linux only: eSpeak (`espeak`)
 
 ### Setup
 
@@ -187,23 +193,34 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
-Download the model using the submission script:
+### Download the Models
+
+Do this once, while online:
 
 ```bash
-bash download_model.sh
-```
-
-For the local Ollama development/demo setup:
-
-```bash
+# Language model used by the application
 ollama pull phi3:mini
+
+# Embedding model used for knowledge retrieval
+python scripts/download_embedding_model.py
+
+# Optional: speech recognition model for voice input
+python -c "import whisper; whisper.load_model('base', download_root='models')"
 ```
+
+Only ADTC evaluators need the benchmark model: `bash download_model.sh`.
 
 ### Build the Knowledge Base
 
 ```bash
 python knowledge/ingest.py
 ```
+
+This rebuilds the search index in `vectorstore/`. It does not touch your farm records. PDF files placed in `knowledge/docs/` are included as well.
+
+### Configuration
+
+No configuration file or API key is needed. One optional environment variable exists: `WHISPER_MODEL` sets the Whisper model size (default `base`).
 
 ## Running the Application
 
@@ -217,11 +234,36 @@ Then open:
 http://localhost:8501
 ```
 
+Make sure Ollama is running first (`ollama serve`, or the Ollama desktop app).
+
+There is also a terminal version: `python main.py`, or `python main.py --demo` for three preset queries.
+
+## Troubleshooting
+
+| Message or problem | What to do |
+|---|---|
+| `Startup failed: Vector store is empty` | Run `python knowledge/ingest.py` |
+| `Startup failed: Ollama is not running` | Run `ollama serve`, and check that `ollama list` shows `phi3:mini` |
+| `Local embedding model was not found` | Run `python scripts/download_embedding_model.py` while online |
+| "Only the rule-based assessment is shown" | The language model stopped or ran out of memory. Restart Ollama and analyse again |
+| `FFmpeg is not installed` | Install FFmpeg and restart the terminal (voice input only) |
+| NumPy fails to install | Use Python 3.10, 3.11 or 3.12 |
+
+## Your Data
+
+Farm records and consultations are stored in one file, `agropulse.db`, in the project folder. To back it up, stop the application and copy that file, together with `agropulse.db-wal` if it exists.
+
+The application has no login. By default Streamlit also accepts connections from other devices on the same network. On a shared network, limit it to your own computer:
+
+```bash
+python -m streamlit run app.py --server.address localhost
+```
+
 ## Demo Mode
 
 AgroPulse AI includes a Demo Mode containing pre-written poultry disease scenarios. These allow a user or evaluator to explore the disease-support pipeline without manually entering a case.
 
-Example scenarios include:
+The scenarios are written around:
 
 - Newcastle Disease
 - Gumboro Disease
@@ -229,6 +271,8 @@ Example scenarios include:
 - Fowl Cholera
 - Chronic Respiratory Disease
 - Egg Drop Syndrome
+
+The triage engine does not currently name the intended disease for every scenario. See [Known Limitations](#known-limitations).
 
 ## Sample Farm Data
 
@@ -269,6 +313,9 @@ The system uses language such as "possible", "likely", and "consistent with" rat
 - Response time can be significant on CPU-only laptops with limited RAM.
 - The current veterinary knowledge base covers 12 poultry diseases.
 - Vague symptom descriptions may produce no strong match rather than forcing a prediction.
+- Symptom matching looks for exact phrases. "Blood in droppings" is recognised, but "blood in the droppings" is not. Of the six demo scenarios, only Newcastle and Gumboro currently return the intended disease.
+- Negation is not understood: "no coughing" still counts as coughing.
+- The application needs Ollama to start, even for the farm record pages.
 - Voice recognition accuracy can vary by language and recording quality.
 - The system does not replace laboratory testing or an in-person veterinary examination.
 - The "What Changed" comparison is session-based and resets when the application session is restarted.
@@ -287,16 +334,36 @@ agropulse-ai-adtc-2026/
 ├── model/
 ├── ui/
 ├── voice/
+├── scripts/
+├── tests/
+├── docs/
 ├── metadata.json
 ├── download_model.sh
 ├── REPORT.md
 ├── requirements.txt
+├── requirements-dev.txt
+├── CONTRIBUTING.md
 ├── README.md
 ├── .gitignore
 └── LICENSE
 ```
 
-Model weights are intentionally excluded from Git. The evaluator should obtain the model through `download_model.sh`.
+Model weights are intentionally excluded from Git. ADTC evaluators should obtain the benchmark model through `download_model.sh`.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the parts work together.
+
+## Testing
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The tests use a temporary database and replace the AI services, so they need neither Ollama nor any model. They do not measure the quality of the AI's answers.
+
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Africa Deep Tech Challenge 2026
 
