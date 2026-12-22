@@ -1,6 +1,7 @@
 
 
 from __future__ import annotations
+from html import escape
 from typing import Any
 import streamlit as st
 
@@ -274,7 +275,7 @@ def render_empty_assessment() -> None:
 def render_ai_response(text: str) -> None:
     if not text:
         return
-    formatted = text.replace("\n", "<br>")
+    formatted = escape(text).replace("\n", "<br>")
     st.markdown(f"""
     <div class="ai-response">
         <div class="ai-label">AI Detailed Advisory</div>

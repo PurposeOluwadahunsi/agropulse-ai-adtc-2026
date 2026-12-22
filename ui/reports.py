@@ -2,6 +2,7 @@
 from __future__ import annotations
 import io
 from datetime import datetime
+from html import escape
 from typing import Any
 
 def generate_pdf_report(result: dict[str, Any]) -> bytes:
@@ -58,11 +59,12 @@ def generate_pdf_report(result: dict[str, Any]) -> bytes:
     story += [h2("Possible Disease"), body(f"{disease} — Severity: {sev}"), hr()]
 
     # Symptoms
-    story += [h2("Reported Symptoms"), body(result.get("query", "—")), small(f"Matched symptoms: {symptoms}"), hr()]
+    story += [h2("Reported Symptoms"), body(escape(result.get("query") or "—")), small(f"Matched symptoms: {symptoms}"), hr()]
 
     # AI Assessment
-    ai_text = (result.get("ai_response") or "No AI response generated.").replace("\n", "<br/>")
-    story  += [h2("AI Assessment"), body(ai_text[:2000]), hr()]
+    # Truncate and escape before adding markup, so reportlab never sees a broken tag.
+    ai_text = escape((result.get("ai_response") or "No AI response generated.")[:2000]).replace("\n", "<br/>")
+    story  += [h2("AI Assessment"), body(ai_text), hr()]
 
     # Farm Risk
     from ui.risk import compute_risk_score
@@ -87,7 +89,7 @@ def generate_pdf_report(result: dict[str, Any]) -> bytes:
     story += [h2("Veterinary Recommendation"), body(wtc), hr()]
 
     # Sources
-    story += [h2("Knowledge Sources"), body(sources), hr()]
+    story += [h2("Knowledge Sources"), body(escape(sources)), hr()]
 
     # Disclaimer
     story += [

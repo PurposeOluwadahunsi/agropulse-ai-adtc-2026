@@ -262,6 +262,7 @@ def record_audio(duration_seconds: int = 8) -> str:
     logger.info(
         "Recording %d seconds using '%s'",
         duration_seconds,
+        sd.query_devices(device_id)["name"],
     )
 
     frames = int(duration_seconds * sample_rate)
@@ -291,6 +292,8 @@ def record_audio(duration_seconds: int = 8) -> str:
         suffix=".wav",
         delete=False,
     )
+    # Windows cannot delete the file later while this handle is open.
+    tmp.close()
 
     wav_write(
         tmp.name,
@@ -356,13 +359,6 @@ def transcribe(
             f"Whisper transcription failed.\n{exc}"
         ) from exc
 
-#    finally:
-
-#        try:
-#            path.unlink(missing_ok=True)
-#        except Exception:
-#            pass
-
 
 # ---------------------------------------------------------------------
 # Public API
@@ -387,10 +383,11 @@ def record_and_transcribe(
         ("", "error message")
     """
 
+    wav: Optional[str] = None
+
     try:
 
         wav = record_audio(duration_seconds)
-        print(f"WAV saved at: {wav}")
         text = transcribe(
             wav,
             language,
@@ -430,6 +427,15 @@ def record_and_transcribe(
             "",
             f"Unexpected error: {exc}",
         )
+
+    finally:
+
+        # Recordings contain the farmer's voice, so never leave them behind.
+        if wav:
+            try:
+                Path(wav).unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Could not delete temporary recording: %s", exc)
 
 
 # ---------------------------------------------------------------------

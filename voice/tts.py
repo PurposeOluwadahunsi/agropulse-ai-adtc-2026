@@ -71,15 +71,17 @@ def speak(text: str, block: bool = True) -> Optional[str]:
 
     try:
         engine = _get_engine()
-        with _lock:
-            if block:
+
+        def _run():
+            # Hold the lock while speaking: pyttsx3 cannot run two loops at once.
+            with _lock:
                 engine.say(cleaned)
                 engine.runAndWait()
-            else:
-                def _run():
-                    engine.say(cleaned)
-                    engine.runAndWait()
-                threading.Thread(target=_run, daemon=True).start()
+
+        if block:
+            _run()
+        else:
+            threading.Thread(target=_run, daemon=True).start()
         return None
     except RuntimeError as exc:
         return str(exc)

@@ -1,5 +1,6 @@
 from __future__ import annotations
-import os, sys, time
+import logging, os, sys, time
+from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).parent
@@ -55,6 +56,8 @@ from farm.insights import get_daily_summary, get_ai_insight
 from farm.sample_data import load_sample_data, has_sample_data
 import farm.db as fdb
 
+logger = logging.getLogger(__name__)
+
 SAMPLE_QUERIES = {
     "Respiratory":  "My chickens are gasping for air, some have twisted necks and I see green droppings. About 10 birds died this morning.",
     "Digestive":    "The chicks have watery whitish diarrhoea and they huddle together picking at their vents.",
@@ -103,14 +106,23 @@ def run_pipeline_with_progress(query: str, show_tts: bool = False) -> None:
     show("&#10122; Checking symptoms..."); t0=time.perf_counter()
     triage_result=triage(query); triage_ms=int((time.perf_counter()-t0)*1000); time.sleep(0.1)
     show("&#10123; Searching knowledge base..."); t0=time.perf_counter()
-    rag_chunks=retrieve(query,k=2); rag_ms=int((time.perf_counter()-t0)*1000); time.sleep(0.1)
+    try: rag_chunks=retrieve(query,k=2)
+    except Exception:
+        logger.exception("Knowledge base search failed"); rag_chunks=[]
+    rag_ms=int((time.perf_counter()-t0)*1000); time.sleep(0.1)
     show("&#10124; Calculating farm risk..."); time.sleep(0.2)
     show("&#10125; Generating AI assessment &mdash; please wait...")
     farm_ctx=get_farm_context(); t0=time.perf_counter(); tokens=[]
-    for token in generate(query,stream=True): tokens.append(token)
+    # If the local model fails, keep the rule-based triage result instead of crashing.
+    llm_failed=False
+    try:
+        for token in generate(query,stream=True): tokens.append(token)
+    except Exception:
+        logger.exception("AI advisory generation failed"); llm_failed=True; tokens=[]
     ai_response="".join(tokens)
-    if farm_ctx and any(kw in farm_ctx for kw in ["WARNING","ALERT","DROP","OVERDUE"]):
-        ai_response=f"[Farm data noted: {farm_ctx.strip()}]\n\n"+ai_response
+    if ai_response and farm_ctx and any(kw in farm_ctx for kw in ["WARNING","ALERT","DROP","OVERDUE"]):
+        farm_notes=farm_ctx.strip().split("\n",1)[-1]  # drop the prompt-only heading
+        ai_response=f"[Farm data noted: {farm_notes}]\n\n"+ai_response
     llm_ms=int((time.perf_counter()-t0)*1000)
     show("&#10126; Preparing recommendations..."); time.sleep(0.15)
     show("&#10127; Saving to logbook...")
@@ -135,6 +147,7 @@ def run_pipeline_with_progress(query: str, show_tts: bool = False) -> None:
         "prevention":triage_result.prevention,
         "biosecurity":getattr(triage_result,"biosecurity",[]),
         "when_to_call_vet":getattr(triage_result,"when_to_call_vet",""),
+        "explanation":triage_result.explanation,"llm_failed":llm_failed,
         "ai_response":ai_response,"rag_sources":list({c["source"] for c in rag_chunks}),
         "response_ms":triage_ms+rag_ms+llm_ms,"triage_ms":triage_ms,
         "rag_ms":rag_ms,"llm_ms":llm_ms,"log_id":log_id,
@@ -147,6 +160,9 @@ def run_pipeline_with_progress(query: str, show_tts: bool = False) -> None:
 
 def render_assessment(result: dict) -> None:
     severity=result.get("severity") or ""
+    if result.get("llm_failed"):
+        st.warning("The local AI model could not produce an advisory, so only the rule-based assessment is shown. "
+                   "Check that Ollama is running (ollama serve) and that phi3:mini is installed, then analyse again.")
     if severity=="critical" and result.get("disease_name"):
         render_emergency_alert(result["disease_name"])
     if result["triage_matched"] and result["disease_name"]:
@@ -163,7 +179,8 @@ def render_assessment(result: dict) -> None:
         steps=[s.strip() for s in result["first_aid"].split(".") if s.strip()]
         render_action_plan(steps[:5])
     section_header("Farm Risk Intelligence"); render_risk_panel(result)
-    section_header("AI Detailed Advisory"); render_ai_response(result["ai_response"])
+    if result["ai_response"]:
+        section_header("AI Detailed Advisory"); render_ai_response(result["ai_response"])
     section_header("Evidence Used")
     render_symptoms(result["matched_symptoms"])
     render_evidence_sources(result["rag_sources"])
@@ -308,8 +325,13 @@ elif page=="consultation":
         section_header("Describe Symptoms")
         prefill=st.session_state.pop("prefill_query","")
         sample_choice=st.selectbox("Load a sample",["— Select —"]+list(SAMPLE_QUERIES.keys()),index=0,label_visibility="collapsed")
-        if sample_choice!="— Select —": prefill=SAMPLE_QUERIES[sample_choice]
-        observation=st.text_area("Describe what you observed",value=prefill,
+        if sample_choice!=st.session_state.get("last_sample_choice"):
+            st.session_state["last_sample_choice"]=sample_choice
+            if sample_choice!="— Select —": prefill=SAMPLE_QUERIES[sample_choice]
+        # Write the prefill into the widget's own state once. Passing it as value= made
+        # Streamlit reset the box on the next rerun, losing Demo Mode and voice text.
+        if prefill: st.session_state["observation_input"]=prefill
+        observation=st.text_area("Describe what you observed",key="observation_input",
             placeholder="Describe symptoms in detail. Include bird count, age, and duration.",height=200)
         tts_enabled=st.toggle("Enable Voice Response",value=st.session_state.get("tts_enabled",False))
         st.session_state["tts_enabled"]=tts_enabled
@@ -343,7 +365,7 @@ elif page=="voice":
                 if error: vs.error(error)
                 elif not text: vs.warning("No speech detected.")
                 else:
-                    vs.markdown(f'<div style="background:#EEF7EF;border-left:4px solid #4A7C59;border-radius:8px;padding:0.9rem;color:#2D6A4F;">&#10003; {text}</div>',unsafe_allow_html=True)
+                    vs.markdown(f'<div style="background:#EEF7EF;border-left:4px solid #4A7C59;border-radius:8px;padding:0.9rem;color:#2D6A4F;">&#10003; {escape(text)}</div>',unsafe_allow_html=True)
                     time.sleep(1); vs.empty()
                     st.session_state["prefill_query"]=text; st.session_state["tts_enabled"]=tts_voice
                     set_active_page("consultation"); st.rerun()
