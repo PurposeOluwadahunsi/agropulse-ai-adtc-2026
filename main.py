@@ -24,10 +24,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from core.triage  import triage, TriageResult
-from core.rag     import retrieve, format_context_for_llm
-from core.llm     import generate, warmup, _check_ollama_running, build_system_prompt
-from core.logbook import Logbook, LogEntry
+from core.logbook import Logbook
+from core.triage  import STRENGTH_LABELS, TriageResult
+from ui.pipeline  import ServiceStatus, check_services, run_analysis
 
 # ─────────────────────────────────────────────
 # Logging
@@ -67,8 +66,8 @@ def print_banner() -> None:
 def print_triage_result(result: TriageResult) -> None:
     """Print a formatted triage summary to the terminal."""
     if not result.matched:
+        print(f"\n{SEPARATOR}\n  {result.explanation}\n{SEPARATOR}")
         return
-
     severity_colours = {
         "critical": "\033[91m",   # red
         "moderate": "\033[93m",   # yellow
@@ -78,27 +77,16 @@ def print_triage_result(result: TriageResult) -> None:
     colour = severity_colours.get(result.severity or "", "")
 
     print(f"\n{SEPARATOR}")
-    print(f"  TRIAGE RESULT")
-    print(f"  Disease   : {result.disease_name}")
+    print("  TRIAGE RESULT")
+    print(f"  Possible  : {result.disease_name}")
     print(f"  Severity  : {colour}{(result.severity or '').upper()}{reset}")
-    print(f"  Confidence: {result.confidence}  (score={result.score:.1f})")
+    print(f"  Match     : {STRENGTH_LABELS[result.confidence]}  (rule score {result.score:.0f}, not a probability)")
     print(f"  Symptoms  : {', '.join(result.matched_symptoms)}")
+    if result.alternatives:
+        print(f"  Also fits : {', '.join(a['name'] for a in result.alternatives)}")
     if result.vet_referral:
-        print(f"  \033[91m⚠  VET REFERRAL REQUIRED\033[0m")
+        print("  \033[91m⚠  VET REFERRAL REQUIRED\033[0m")
     print(SEPARATOR)
-
-
-def print_rag_sources(chunks: list[dict]) -> None:
-    """Print the RAG sources used for context."""
-    if not chunks:
-        return
-    print(f"\n  Sources consulted:")
-    seen: set[str] = set()
-    for chunk in chunks:
-        src = f"  [{chunk['chunk_type'].upper()}] {chunk['disease_name']} — {chunk['source']}"
-        if src not in seen:
-            print(src)
-            seen.add(src)
 
 
 # ─────────────────────────────────────────────
@@ -111,75 +99,39 @@ def run_pipeline(
     logbook: Logbook,
 ) -> str:
     """
-    Run the full AgroPulse pipeline for a single farmer query.
+    Run one consultation in the terminal, using the same pipeline as app.py.
 
-    Steps:
-        1. Triage
-        2. RAG retrieval
-        3. LLM streaming generation
-        4. Save to logbook
-
-    Args:
-        query:      Raw farmer query string.
-        session_id: Active session UUID.
-        logbook:    Logbook instance for persistence.
-
-    Returns:
-        Complete AI response string.
+    Returns the AI advisory, or an empty string when none was available.
     """
-    t_start = time.perf_counter()
+    def on_triage(result: TriageResult) -> None:
+        print_triage_result(result)
+        print("\n\033[1mAgroPulse AI:\033[0m\n")
 
-    # Step 1: Triage
-    triage_result = triage(query)
-    print_triage_result(triage_result)
+    result = run_analysis(
+        query, session_id, logbook,
+        on_triage=on_triage,
+        on_token=lambda token: print(token, end="", flush=True),
+    )
 
-    # Step 2: RAG
-    rag_chunks = retrieve(query, k=3)
-
-    # Step 3: Stream LLM response
-    print(f"\n\033[1mAgroPulse AI:\033[0m\n")
-    response_tokens: list[str] = []
-
-    try:
-        for token in generate(query, stream=True):
-            print(token, end="", flush=True)
-            response_tokens.append(token)
-    except RuntimeError as exc:
-        error_msg = str(exc)
-        print(f"\n[ERROR] {error_msg}", file=sys.stderr)
-        logger.error(f"Pipeline error: {exc}")
-        return error_msg
-
-    full_response = "".join(response_tokens)
-    elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+    if result["llm_failed"]:
+        print(f"\n  No AI advisory: {result['llm_error']}")
+        print("  The rule-based result above still applies.")
+        if result["first_aid"]:
+            print(f"\n  First steps: {result['first_aid']}")
+        if result["when_to_call_vet"]:
+            print(f"  Veterinarian: {result['when_to_call_vet']}")
+    elif result["ai_truncated"]:
+        print("\n  (The advisory reached its length limit.)")
 
     print(f"\n\n{SEPARATOR}")
-
-    # Step 4: Print sources
-    print_rag_sources(rag_chunks)
-    print(f"\n  Response time: {elapsed_ms}ms")
+    if result["rag_sources"]:
+        print("  Sources consulted:")
+        for source in result["rag_sources"]:
+            print(f"  - {source}")
+    print(f"\n  Response time: {result['response_ms']}ms")
     print(SEPARATOR)
-
-    # Step 5: Save to logbook
-    entry = LogEntry(
-        session_id       = session_id,
-        user_input       = query,
-        ai_response      = full_response,
-        triage_matched   = triage_result.matched,
-        disease_hit      = triage_result.disease_name,
-        disease_id       = triage_result.disease_id,
-        severity         = triage_result.severity,
-        triage_score     = triage_result.score,
-        triage_conf      = triage_result.confidence,
-        matched_symptoms = triage_result.matched_symptoms,
-        vet_needed       = triage_result.vet_referral,
-        rag_sources      = list({c["source"] for c in rag_chunks}),
-        response_ms      = elapsed_ms,
-    )
-    row_id = logbook.write_entry(entry)
-    print(f"  Log entry saved (ID: {row_id})")
-
-    return full_response
+    print(f"  {result['log_error']}" if result["log_error"] else f"  Log entry saved (ID: {result['log_id']})")
+    return result["ai_response"]
 
 
 # ─────────────────────────────────────────────
@@ -247,7 +199,7 @@ def interactive_loop(logbook: Logbook, session_id: str) -> None:
             print(f"  Triage hits    : {stats['triage_hits']}")
             print(f"  Vet referrals  : {stats['vet_referrals']}")
             if stats["disease_breakdown"]:
-                print(f"  Disease breakdown:")
+                print("  Disease breakdown:")
                 for disease, count in stats["disease_breakdown"].items():
                     print(f"    {disease}: {count}")
             continue
@@ -295,39 +247,18 @@ def demo_mode(logbook: Logbook, session_id: str) -> None:
 # Startup checks
 # ─────────────────────────────────────────────
 
-def startup_checks() -> bool:
-    """
-    Verify all required components are available before starting.
-
-    Returns:
-        True if all checks pass, False otherwise.
-    """
-    print("  Checking components...")
-    all_ok = True
-
-    # 1. vetdb.json
-    vetdb = Path("knowledge/vetdb.json")
-    status = "OK" if vetdb.exists() else "MISSING"
-    print(f"  {'vetdb.json':<30} [{status}]")
-    if status == "MISSING":
-        all_ok = False
-
-    # 2. ChromaDB vectorstore
-    vs_path = Path("vectorstore")
-    vs_ok = vs_path.exists() and any(vs_path.iterdir()) if vs_path.exists() else False
-    status = "OK" if vs_ok else "EMPTY — run: python knowledge/ingest.py"
-    print(f"  {'vectorstore/':<30} [{status}]")
-    if not vs_ok:
-        all_ok = False
-
-    # 3. Ollama
-    ollama_ok = _check_ollama_running()
-    status = "OK" if ollama_ok else "NOT RUNNING — run: ollama serve"
-    print(f"  {'Ollama (phi3:mini)':<30} [{status}]")
-    if not ollama_ok:
-        all_ok = False
-
-    return all_ok
+def startup_checks() -> ServiceStatus:
+    """Report the optional AI services. Rule-based triage works without them."""
+    print("  Checking components (the first start loads the model and can take minutes)...")
+    status = check_services()
+    for name, ready, message in (
+        ("Knowledge search", status.rag_ready, status.rag_message),
+        ("Ollama (phi3:mini)", status.llm_ready, status.llm_message),
+    ):
+        print(f"  {name:<30} [{'OK' if ready else 'UNAVAILABLE'}]")
+        if message:
+            print(f"      {message}")
+    return status
 
 
 # ─────────────────────────────────────────────
@@ -348,16 +279,10 @@ def main() -> None:
     print_banner()
     print(f"  Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
 
-    # Startup checks
-    if not startup_checks():
-        print("\n  [STARTUP FAILED] Fix the issues above and try again.\n")
-        sys.exit(1)
-
-    print("\n  All checks passed. Warming up model...")
-
-    # Warm up Phi-3 (loads it into RAM before first query)
-    warmup()
-    print("  Model is warm. Ready.\n")
+    if startup_checks().all_ready:
+        print("\n  All checks passed. Ready.\n")
+    else:
+        print("\n  Continuing with the parts that work.\n")
 
     # Initialise logbook and session
     logbook    = Logbook()

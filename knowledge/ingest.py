@@ -7,7 +7,6 @@ import logging
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
 # Allow `python knowledge/ingest.py` to find the `core` package.
 _ROOT = str(Path(__file__).resolve().parent.parent)
@@ -159,7 +158,7 @@ def _split_text(text, chunk_size, overlap):
 
 def ingest_pdfs():
     if not DOCS_DIR.exists():
-        logger.warning(f"knowledge/docs/ not found. Skipping PDFs.")
+        logger.warning("knowledge/docs/ not found. Skipping PDFs.")
         return []
     pdf_files = list(DOCS_DIR.glob("*.pdf"))
     if not pdf_files:
@@ -217,13 +216,16 @@ def add_to_collection(collection, chunks, batch_size=64):
 
 def run_ingestion():
     t0         = time.perf_counter()
-    client     = get_client()
-    collection = reset_collection(client)
     vetdb_chunks = ingest_vetdb()
     pdf_chunks   = ingest_pdfs()
     all_chunks   = vetdb_chunks + pdf_chunks
     if not all_chunks:
         raise RuntimeError("No chunks to ingest.")
+
+    # Embed first (results are cached). If the model is missing or fails, the
+    # existing index is still there.
+    embed_batch([c["text"] for c in all_chunks])
+    collection = reset_collection(get_client())
     add_to_collection(collection, all_chunks)
     elapsed = time.perf_counter() - t0
     result  = {

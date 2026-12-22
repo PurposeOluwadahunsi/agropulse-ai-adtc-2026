@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import time
 from collections.abc import Generator
 from typing import Any
-
-import ollama
 
 from core.triage import TriageResult, triage, get_triage_engine
 from core.rag import retrieve, format_context_for_llm
@@ -22,6 +21,11 @@ OLLAMA_HOST = "http://localhost:11434"
 NUM_CTX = 2048
 MAX_TOKENS = 384
 
+# Seconds to wait for the next piece of text. Reading the prompt can take
+# minutes on a slow CPU, so this only catches a model that has stopped.
+CHECK_TIMEOUT    = 5
+GENERATE_TIMEOUT = int(os.getenv("AGROPULSE_LLM_TIMEOUT", "600"))
+
 
 
 SYSTEM_PROMPT = """You are AgroPulse AI, an offline poultry health advisor for Nigerian farmers.
@@ -33,11 +37,12 @@ RULES (follow exactly):
 4. If uncertain: "I cannot determine this with confidence. Consult a veterinarian."
 5. Always end with one clear next action.
 6. For CRITICAL severity, always recommend veterinary contact.
+7. Never give a percentage or probability. Describe match strength only in the words provided.
 
 REQUIRED OUTPUT SECTIONS (use these exact headers, no extras):
 ASSESSMENT
 POSSIBLE DISEASE
-CONFIDENCE
+MATCH STRENGTH
 IMMEDIATE ACTIONS
 BIOSECURITY MEASURES
 VETERINARY RECOMMENDATION
@@ -46,36 +51,42 @@ KNOWLEDGE SOURCES
 """
 
 
-def _check_ollama_running() -> bool:
+def _client(timeout: float) -> Any:
+    """Imported on use, so the application also starts without the package."""
+    try:
+        import ollama
+    except ImportError as exc:
+        raise RuntimeError(
+            "The ollama Python package is not installed. Run: pip install -r requirements.txt"
+        ) from exc
+    return ollama.Client(host=OLLAMA_HOST, timeout=timeout)
+
+
+def get_llm_status() -> tuple[bool, str]:
     """
-    Check that Ollama is running and that the required model is available.
+    Check the local model. Returns (ready, what the user should do).
     """
     try:
-        client = ollama.Client(host=OLLAMA_HOST)
-        response = client.list()
-
-        if isinstance(response, dict):
-            available = [
-                m.get("name", "")
-                for m in response.get("models", [])
-            ]
-        else:
-            available = [
-                getattr(m, "model", "")
-                for m in getattr(response, "models", [])
-            ]
-
-        if not any(MODEL_NAME in m for m in available):
-            logger.warning(
-                f"'{MODEL_NAME}' not found. Available: {available}"
-            )
-            return False
-
-        return True
-
+        response = _client(CHECK_TIMEOUT).list()
+    except RuntimeError as exc:
+        return False, str(exc)
     except Exception as exc:
-        logger.error(f"Ollama not reachable: {exc}")
-        return False
+        logger.warning(f"Ollama not reachable: {exc}")
+        return False, "Ollama is not running. Start the Ollama app, or run: ollama serve"
+
+    models = response.get("models", []) if isinstance(response, dict) else getattr(response, "models", [])
+    names  = [
+        (m.get("name") or m.get("model") or "") if isinstance(m, dict) else getattr(m, "model", "")
+        for m in models
+    ]
+    if not any(MODEL_NAME in name for name in names):
+        return False, f"Ollama is running, but {MODEL_NAME} is not installed. Run: ollama pull {MODEL_NAME}"
+    return True, ""
+
+
+def _check_ollama_running() -> bool:
+    """Check that Ollama is running and that the required model is available."""
+    return get_llm_status()[0]
 
 
 def build_system_prompt(
@@ -119,150 +130,90 @@ def build_system_prompt(
 def generate(
     query: str,
     stream: bool = True,
+    triage_result: TriageResult | None = None,
+    rag_chunks: list[dict[str, Any]] | None = None,
+    info: dict[str, Any] | None = None,
 ) -> Generator[str, None, None]:
     """
-    Run the full AgroPulse AI pipeline and stream the response.
+    Ask the local model to explain the triage result, and stream its answer.
 
-    Stages:
-        1. Rule-based symptom triage
-        2. Local RAG retrieval
-        3. Local Ollama LLM generation
+    Args:
+        query:         The farmer's text.
+        stream:        Yield pieces as they arrive, or one complete text.
+        triage_result: Result for this query. Computed here when not given.
+        rag_chunks:    Passages for this query. Retrieved here when not given.
+        info:          Optional dict. "truncated" is set to True when the model
+                       reached its length limit.
 
-    Timing breakdown is logged as:
-        triage_ms
-        rag_ms
-        llm_ms
+    Raises:
+        ValueError:   The query is empty.
+        RuntimeError: No complete answer could be produced. Never replaced by
+                      made-up text.
     """
-
     if not query or not query.strip():
         raise ValueError("Query cannot be empty.")
 
-    # Check Ollama 
+    ready, message = get_llm_status()
+    if not ready:
+        raise RuntimeError(message)
 
-    if not _check_ollama_running():
+    if triage_result is None:
+        triage_result = triage(query)
+    if rag_chunks is None:
+        try:
+            rag_chunks = retrieve(query, k=2)
+        except Exception:
+            logger.exception("Knowledge base search failed; continuing without it")
+            rag_chunks = []
+
+    if not triage_result.matched and not rag_chunks:
         raise RuntimeError(
-            f"Ollama is not running or '{MODEL_NAME}' is not available. "
-            f"Run: ollama serve"
+            "No veterinary reference text is available for this case, so the "
+            "AI model was not asked to answer from memory."
         )
 
-    # Triage 
+    system_prompt = build_system_prompt(triage_result, rag_chunks)
+    logger.info(f"LLM prompt: {len(system_prompt)} chars, ctx={NUM_CTX}")
 
-    t0 = time.perf_counter()
-
-    triage_result = triage(query)
-
-    triage_ms = (
-        time.perf_counter() - t0
-    ) * 1000
-
-    # RAG 
-
-    t0 = time.perf_counter()
-
-    rag_chunks = retrieve(
-        query,
-        k=2,
-    )
-
-    rag_ms = (
-        time.perf_counter() - t0
-    ) * 1000
-
-    # Stage 3: Build prompt 
-
-    system_prompt = build_system_prompt(
-        triage_result,
-        rag_chunks,
-    )
-
-    prompt_chars = len(system_prompt)
-
-    logger.info(
-        f"Pipeline | "
-        f"triage={triage_ms:.0f}ms | "
-        f"rag={rag_ms:.0f}ms | "
-        f"prompt={prompt_chars}chars | "
-        f"ctx={NUM_CTX}"
-    )
-
-    # LLM 
-
-    t0 = time.perf_counter()
-
-    client = ollama.Client(
-        host=OLLAMA_HOST
-    )
-
+    t0         = time.perf_counter()
+    full:      list[str] = []
+    finished   = False
     try:
-        stream_iter = client.chat(
+        for chunk in _client(GENERATE_TIMEOUT).chat(
             model=MODEL_NAME,
-
             messages=[
-                {
-                    "role": "system",
-                    "content": system_prompt,
-                },
-                {
-                    "role": "user",
-                    "content": query,
-                },
+                {"role": "system", "content": system_prompt},
+                {"role": "user",   "content": query},
             ],
-
             stream=True,
-
             options={
-                # Explicitly limit context/KV cache memory.
-                "num_ctx": NUM_CTX,
-
-                # Maximum generated tokens.
-                "num_predict": MAX_TOKENS,
-
-                # Deterministic and consistent responses.
-                "temperature": 0.2,
-
-                "top_p": 0.9,
-
+                "num_ctx":        NUM_CTX,      # Limits context/KV cache memory
+                "num_predict":    MAX_TOKENS,   # Maximum generated tokens
+                "temperature":    0.2,          # Consistent responses
+                "top_p":          0.9,
                 "repeat_penalty": 1.1,
             },
-        )
-
-        full: list[str] = []
-
-        for chunk in stream_iter:
+        ):
             token = chunk["message"]["content"]
-
             full.append(token)
-
-            if stream:
+            if chunk.get("done"):
+                finished = True
+                if info is not None:
+                    info["truncated"] = chunk.get("done_reason") == "length"
+            if stream and token:
                 yield token
-
-        if not stream:
-            yield "".join(full)
-
-        llm_ms = (
-            time.perf_counter() - t0
-        ) * 1000
-
-        words = len(
-            "".join(full).split()
-        )
-
-        logger.info(
-            f"LLM done | "
-            f"llm={llm_ms:.0f}ms | "
-            f"words={words} | "
-            f"total={triage_ms + rag_ms + llm_ms:.0f}ms"
-        )
-
-    except ollama.ResponseError as exc:
-        raise RuntimeError(
-            f"Ollama API error: {exc}"
-        ) from exc
-
     except Exception as exc:
-        raise RuntimeError(
-            f"LLM generation failed: {exc}"
-        ) from exc
+        logger.exception("Local model failed")
+        raise RuntimeError("The local AI model stopped before finishing its answer.") from exc
+
+    if not finished:
+        raise RuntimeError("The local AI model stopped before finishing its answer.")
+    if not "".join(full).strip():
+        raise RuntimeError("The local AI model returned an empty answer.")
+    if not stream:
+        yield "".join(full)
+
+    logger.info(f"LLM done in {(time.perf_counter() - t0) * 1000:.0f}ms")
 
 
 def generate_simple(query: str) -> str:
@@ -288,11 +239,7 @@ def warmup() -> bool:
     )
 
     try:
-        client = ollama.Client(
-            host=OLLAMA_HOST
-        )
-
-        client.chat(
+        _client(GENERATE_TIMEOUT).chat(
             model=MODEL_NAME,
 
             messages=[

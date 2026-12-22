@@ -1,7 +1,7 @@
 
 from __future__ import annotations
 import streamlit as st
-from ui.state import get_stats
+from ui.state import get_services, get_stats
 
 MAIN_ITEMS = [
     ("⌂", "Dashboard", "home"),
@@ -107,7 +107,11 @@ def _nav_row(icon: str, label: str, page: str) -> None:
     st.markdown('</div>', unsafe_allow_html=True)
 
 
-def render_sidebar() -> None:
+def _status_dot(ready: bool, on: str, off: str) -> str:
+    return f'<div class="status-dot{"" if ready else " warn"}">{on if ready else off}</div>'
+
+
+def render_sidebar(on_recheck=None) -> None:
     with st.sidebar:
         _apply_nav_css()
 
@@ -145,12 +149,18 @@ def render_sidebar() -> None:
 
         stats = get_stats() or {}
         total = stats.get("total_queries", 0)
+        services = get_services()
+        llm = bool(services and services.llm_ready)
+        rag = bool(services and services.rag_ready)
         st.markdown(
             f'<div class="sidebar-status">'
-            f'<div class="status-dot">Offline Mode Active</div>'
-            f'<div class="status-dot">AI Model Ready</div>'
-            f'<div class="status-dot">Database Online</div>'
+            f'{_status_dot(True, "Farm Records Ready", "")}'
+            f'{_status_dot(llm, "AI Model Ready", "AI Model Unavailable")}'
+            f'{_status_dot(rag, "Knowledge Search Ready", "Knowledge Search Unavailable")}'
             f'<div style="margin-top:0.5rem;font-size:0.72rem;color:rgba(255,255,255,0.35);">'
             f'{total} consultation{"s" if total != 1 else ""} recorded</div></div>',
             unsafe_allow_html=True,
         )
+        if on_recheck and not (llm and rag):
+            if st.button("Check AI again", key="recheck_ai", use_container_width=True):
+                on_recheck()
