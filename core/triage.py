@@ -302,10 +302,11 @@ class TriageEngine:
         rank = {"critical": 0, "moderate": 1, "low": 2}
         scored.sort(key=lambda s: (-s[0], rank.get(s[4]["severity"], 3)))
 
-        best_score, best_matched, best_dist, best_denied, best_disease = scored[0]
+        best_score, best_matched, best_dist, _, best_disease = scored[0]
         named  = [d["name"] for d in self._diseases
                   if any(mentions_alias(a, query) for a in d.get("aliases", []))]
         deaths = reports_many_or_sudden_deaths(text)
+        denied = [s for s in dict.fromkeys(s for row in scored for s in row[3]) if s not in best_matched]
 
         if best_score < CONFIDENCE_THRESHOLD:
             return self._no_match(scored, best_score, named, deaths)
@@ -319,7 +320,8 @@ class TriageEngine:
             confidence = "low"
 
         alternatives = [
-            {"name": s[4]["name"], "score": s[0], "severity": s[4]["severity"]}
+            {"name": s[4]["name"], "score": s[0], "severity": s[4]["severity"],
+             "signs": [m for m in s[1] if not m.startswith("alias:")]}
             for s in scored[1:] if s[0] >= CONFIDENCE_THRESHOLD
         ][:3]
         ambiguous = bool(alternatives) and alternatives[0]["score"] >= best_score * CLOSE_CALL_RATIO
@@ -341,7 +343,7 @@ class TriageEngine:
 
         explanation = self._build_explanation(
             best_disease, best_matched, best_dist, best_score,
-            confidence, alternatives, ambiguous, best_denied,
+            confidence, alternatives, ambiguous, denied,
         )
         runner_up_name  = alternatives[0]["name"] if alternatives else None
         runner_up_score = alternatives[0]["score"] if alternatives else 0.0
@@ -367,7 +369,7 @@ class TriageEngine:
             runner_up_score       = runner_up_score,
             alternatives          = alternatives,
             ambiguous             = ambiguous,
-            denied_symptoms       = best_denied,
+            denied_symptoms       = denied,
             named_diseases        = named,
         )
 

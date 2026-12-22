@@ -149,7 +149,7 @@ def render_assessment(result: dict) -> None:
     render_symptoms(result["matched_symptoms"],result.get("denied_symptoms"))
     if result.get("first_aid"):
         steps=[s.strip() for s in result["first_aid"].split(".") if s.strip()]
-        render_action_plan(steps[:5])
+        render_action_plan(steps,result.get("disease_name") or "")
     section_header("Farm Risk Intelligence"); render_risk_panel(result)
     if result["ai_response"]:
         section_header("AI Detailed Advisory"); render_ai_response(result["ai_response"])

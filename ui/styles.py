@@ -2,57 +2,6 @@
 
 import streamlit as st
 def apply_sidebar_button_fix() -> None:
-    """Hide the raw Streamlit button text in sidebar — HTML divs handle visuals."""
-    import streamlit as st
-    st.markdown("""
-    <style>
-    /* Hide sidebar nav button text HTML divs provide the visual */
-    [data-testid="stSidebar"] .stButton > button {
-        background: transparent !important;
-        border: none !important;
-        color: transparent !important;
-        height: 0 !important;
-        padding: 0 !important;
-        margin: -2px 0 0 0 !important;
-        font-size: 0 !important;
-        box-shadow: none !important;
-        min-height: 0 !important;
-        line-height: 0 !important;
-    }
-    /* Style expanders in sidebar */
-    [data-testid="stSidebar"] .streamlit-expanderHeader {
-        background: rgba(255,255,255,0.06) !important;
-        border-radius: 4px !important;
-        color: rgba(255,255,255,0.85) !important;
-        font-size: 0.82rem !important;
-        font-weight: 600 !important;
-        padding: 0.4rem 0.75rem !important;
-        margin: 2px 0 !important;
-    }
-    [data-testid="stSidebar"] .streamlit-expanderHeader:hover {
-        background: rgba(255,255,255,0.1) !important;
-    }
-    [data-testid="stSidebar"] .streamlit-expanderContent {
-        border: none !important;
-        padding: 0 !important;
-        background: transparent !important;
-    }
-    /* Main area buttons stay styled */
-    .block-container .stButton > button {
-        background: var(--green-700) !important;
-        color: #FFFFFF !important;
-        border: none !important;
-        border-radius: var(--radius-sm) !important;
-        font-weight: 600 !important;
-        padding: 0.6rem 1.5rem !important;
-        box-shadow: 0 2px 6px rgba(45,106,79,0.3) !important;
-    }
-    .block-container .stButton > button:hover {
-        background: var(--green-900) !important;
-    }
-    </style>
-    """, unsafe_allow_html=True)
-def apply_sidebar_button_fix() -> None:
     """No-op kept for backward compatibility — navigation now uses st.radio."""
     pass
 

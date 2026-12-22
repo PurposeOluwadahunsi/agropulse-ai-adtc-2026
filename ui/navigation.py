@@ -58,6 +58,13 @@ def _apply_nav_css() -> None:
         margin: 1px 0 !important;
         transition: background 0.12s !important;
     }
+    /* Newer Streamlit versions centre the label inside the button */
+    [data-testid="stSidebar"] .stButton > button > div,
+    [data-testid="stSidebar"] .stButton > button > div > span {
+        justify-content: flex-start !important;
+        text-align: left !important;
+        width: 100% !important;
+    }
     [data-testid="stSidebar"] .stButton > button:hover {
         background: rgba(255,255,255,0.09) !important;
         color: #FFFFFF !important;

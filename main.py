@@ -117,7 +117,8 @@ def run_pipeline(
         print(f"\n  No AI advisory: {result['llm_error']}")
         print("  The rule-based result above still applies.")
         if result["first_aid"]:
-            print(f"\n  First steps: {result['first_aid']}")
+            print(f"\n  First steps listed for {result['disease_name']}: {result['first_aid']}")
+            print("  Give medicines only after a veterinarian has confirmed the disease and the dose.")
         if result["when_to_call_vet"]:
             print(f"  Veterinarian: {result['when_to_call_vet']}")
     elif result["ai_truncated"]:

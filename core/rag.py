@@ -60,6 +60,9 @@ def get_or_create_collection() -> chromadb.Collection:
             "chromadb is not installed. Run: pip install -r requirements.txt"
         ) from exc
 
+    # Telemetry is off, but this version still logs an error about it on each call.
+    logging.getLogger("chromadb.telemetry").setLevel(logging.CRITICAL)
+
     t0 = time.perf_counter()
     try:
         client = chromadb.PersistentClient(

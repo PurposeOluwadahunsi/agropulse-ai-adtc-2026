@@ -64,7 +64,7 @@ def generate_pdf_report(result: dict[str, Any]) -> bytes:
     except ImportError as exc:
         raise RuntimeError("reportlab is not installed. Run: pip install reportlab") from exc
 
-    from ui.components import MATCH_LABELS
+    from ui.components import MATCH_LABELS, TREATMENT_NOTE
     from ui.risk import compute_risk_score
 
     buf = io.BytesIO()
@@ -132,7 +132,9 @@ def generate_pdf_report(result: dict[str, Any]) -> bytes:
 
     # Possible disease
     possible = [text(f"{disease} — Severity: {severity}", "body")]
-    others   = joined([a.get("name") for a in result.get("alternatives") or []], "")
+    others   = "; ".join(
+        clean(a.get("name")) + (f" ({joined(a['signs'], '')})" if a.get("signs") else "")
+        for a in result.get("alternatives") or [] if clean(a.get("name")))
     if others:
         possible.append(text(f"Other conditions to consider: {others}", "body"))
     if result.get("ambiguous"):
@@ -162,7 +164,7 @@ def generate_pdf_report(result: dict[str, Any]) -> bytes:
                      *[text(reason, "body") for reason in risk["reasons"]])
 
     if clean(result.get("first_aid")):
-        story += section("Immediate Actions", *paragraphs(result["first_aid"]))
+        story += section(f"First Steps Listed for {disease}", *paragraphs(result["first_aid"]), text(TREATMENT_NOTE, "body"))
 
     measures = [m for m in result.get("biosecurity") or [] if clean(m)]
     if measures:

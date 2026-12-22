@@ -70,14 +70,14 @@ def sev_badge(severity: str) -> str:
 MATCH_LABELS = {"high": "Strong", "medium": "Moderate", "low": "Weak"}
 
 
-def render_confidence(confidence: str, score: float, max_score: float = 15.0) -> None:
+def render_confidence(confidence: str, score: float) -> None:
     """
     Show how well the reported signs fit, as a word and a bar.
 
     The score is a sum of rule weights. It has never been calibrated against
     confirmed cases, so it is not shown as a percentage.
     """
-    width    = max(0, min(100, int((score / max_score) * 100)))
+    width    = {"high": 100, "medium": 66, "low": 33}.get(confidence, 0)     # Follows the word, not the score
     label    = MATCH_LABELS.get(confidence, "No match")
     fill_cls = {"high": "high", "medium": "moderate", "low": "low"}.get(confidence, "low")
     st.markdown(f"""
@@ -102,7 +102,9 @@ def render_confidence(confidence: str, score: float, max_score: float = 15.0) ->
 def render_alternatives(alternatives: list[dict[str, Any]], ambiguous: bool) -> None:
     if not alternatives:
         return
-    names = ", ".join(escape(a["name"]) for a in alternatives)
+    names = "<br>".join(
+        f'{escape(a["name"])} <span style="font-weight:400;font-size:0.8rem;">{escape(", ".join(a.get("signs") or []))}</span>'
+        for a in alternatives)
     note  = ("These fit almost as well. The signs described cannot tell them apart, so a veterinarian needs to."
              if ambiguous else "These share some of the reported signs.")
     st.markdown(
@@ -188,7 +190,10 @@ def render_vet_alert(when_to_call: str = "") -> None:
 
 # ── Action Plan ───────────────────────────────────────────────────
 
-def render_action_plan(actions: list[str]) -> None:
+TREATMENT_NOTE = "Give medicines only after a veterinarian has confirmed the disease and the dose."
+
+
+def render_action_plan(actions: list[str], disease: str = "") -> None:
     if not actions:
         return
     items = "".join(
@@ -199,8 +204,9 @@ def render_action_plan(actions: list[str]) -> None:
     )
     st.markdown(f"""
     <div class="action-plan">
-        <div class="ac-label" style="margin-bottom:0.6rem;">Today\'s Recommended Actions</div>
+        <div class="ac-label" style="margin-bottom:0.6rem;">First Steps Listed for {escape(disease or "This Condition")}</div>
         {items}
+        <div class="ac-body" style="margin-top:0.6rem;font-size:0.8rem;font-weight:600;">{TREATMENT_NOTE}</div>
     </div>
     """, unsafe_allow_html=True)
 

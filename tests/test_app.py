@@ -146,6 +146,9 @@ def test_uncertain_and_denied_signs_are_shown(app):
     _analyse(app, "wattles are swollen and the comb is pale, no coughing")
     html = _html(app)
     assert "cannot tell them apart" in html
+    assert "Coccidiosis" in html and "pale comb" in html
+    assert "Reported as absent: coughing" in html
+    assert "only after a veterinarian has confirmed" in html
     assert "Veterinary Referral Required" in html
 
 
@@ -307,7 +310,7 @@ def test_result_fields_are_escaped(app):
         if isinstance(value, str):
             result[key] = evil
         elif isinstance(value, list):
-            result[key] = [{"name": evil, "score": 5, "severity": "low"}] if key == "alternatives" else [evil]
+            result[key] = [{"name": evil, "score": 5, "severity": "low", "signs": [evil]}] if key == "alternatives" else [evil]
     app.session_state["last_result"] = result
     _open(app, "consultation")
     assert not app.exception
