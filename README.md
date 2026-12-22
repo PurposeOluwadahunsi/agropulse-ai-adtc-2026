@@ -22,7 +22,7 @@ AgroPulse AI provides a local disease decision-support pipeline together with fa
 
 The platform can:
 
-- Perform rule-based symptom triage against a curated poultry veterinary knowledge base
+- Perform rule-based symptom triage against a poultry disease knowledge base compiled for this project
 - Retrieve relevant veterinary information using a local RAG pipeline
 - Generate structured advisory responses using a local Phi-3 Mini model
 - Track livestock, mortality, feed, medication, vaccination, and egg production
@@ -30,14 +30,17 @@ The platform can:
 - Provide smart recommendations for daily farm operations
 - Detect potential mortality and disease trends
 - Provide offline voice input and text-to-speech
-- Generate PDF veterinary reports
+- Generate PDF consultation reports
+- Back up and restore farm records
 - Provide demo cases and one-click sample farm data for quick evaluation
 
 ## Key Features
 
 ### Offline AI Disease Decision Support
 
-- Weighted symptom matching
+- Weighted symptom matching that understands natural word order, spelling variants and denied signs ("no coughing")
+- Other diseases that fit the same signs, and a clear message when they cannot be told apart
+- A veterinary referral whenever sudden or multiple deaths are reported
 - Coverage of 12 poultry diseases
 - Veterinary knowledge retrieval using ChromaDB
 - Local LLM advisory responses
@@ -108,6 +111,8 @@ Farmer input (text or voice)
    farm and consultation data
 ```
 
+The triage engine decides which possible disease is shown. The language model only explains it, so the assessment still works when the model is not available. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Technology Stack
 
 | Layer | Technology |
@@ -147,6 +152,14 @@ AgroPulse AI is designed to operate without internet access after the required m
 - Text-to-speech runs locally
 - No cloud AI API is required during normal application use
 
+The AI parts are optional at runtime. The application tells you what is missing and keeps the rest working:
+
+| Missing | What still works | What does not |
+|---|---|---|
+| Ollama or `phi3:mini` | Triage, knowledge search, farm records, analytics, history, PDF reports | The written AI advisory. Start Ollama, then choose **Try the AI advisory again** |
+| Knowledge index or embedding model | Triage, AI advisory based on the triage rules, everything else | Reference passages |
+| Voice packages or FFmpeg | Everything except voice | Voice input or output |
+
 For evaluation, all external downloads should be completed before the offline inference test begins.
 
 ## Installation
@@ -154,7 +167,8 @@ For evaluation, all external downloads should be completed before the offline in
 ### Prerequisites
 
 - Python 3.10, 3.11 or 3.12 (3.13 is not supported by the pinned NumPy version)
-- [Ollama](https://ollama.com), required to start the application
+- Windows, Linux, or macOS 14 or later
+- [Ollama](https://ollama.com) for the AI advisory. Everything else works without it
 - About 3.5 GB of free RAM for Phi-3 Mini, plus the application itself
 - Several GB of disk space for PyTorch and the models
 - For voice input only: FFmpeg, and on Linux the PortAudio library (`libportaudio2`)
@@ -190,8 +204,10 @@ source venv/bin/activate
 Install dependencies:
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints.txt
 ```
+
+`constraints.txt` holds the tested version of every indirect package, so a future release of one of them cannot break the installation.
 
 ### Download the Models
 
@@ -220,7 +236,20 @@ This rebuilds the search index in `vectorstore/`. It does not touch your farm re
 
 ### Configuration
 
-No configuration file or API key is needed. One optional environment variable exists: `WHISPER_MODEL` sets the Whisper model size (default `base`).
+No configuration file or API key is needed. Two optional environment variables exist:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `WHISPER_MODEL` | `base` | Whisper model size. Download the same size first |
+| `AGROPULSE_LLM_TIMEOUT` | `600` | Seconds to wait for the language model before giving up. Raise it on a very slow computer |
+
+### Check the Installation
+
+```bash
+python scripts/check_real_models.py
+```
+
+This runs the knowledge search and two consultations with the real models, on a temporary database. Add `--microphone` to test voice input and output as well.
 
 ## Running the Application
 
@@ -234,7 +263,7 @@ Then open:
 http://localhost:8501
 ```
 
-Make sure Ollama is running first (`ollama serve`, or the Ollama desktop app).
+Start Ollama first (`ollama serve`, or the Ollama desktop app) to get AI advisories. If you start it later, choose **Check AI again** in the sidebar.
 
 There is also a terminal version: `python main.py`, or `python main.py --demo` for three preset queries.
 
@@ -242,22 +271,44 @@ There is also a terminal version: `python main.py`, or `python main.py --demo` f
 
 | Message or problem | What to do |
 |---|---|
-| `Startup failed: Vector store is empty` | Run `python knowledge/ingest.py` |
-| `Startup failed: Ollama is not running` | Run `ollama serve`, and check that `ollama list` shows `phi3:mini` |
+| `Ollama is not running` | Start the Ollama app or run `ollama serve`, then choose **Check AI again** |
+| `phi3:mini is not installed` | Run `ollama pull phi3:mini` |
+| `The knowledge index has not been built` or `could not be opened` | Run `python knowledge/ingest.py`. Farm records are not affected |
 | `Local embedding model was not found` | Run `python scripts/download_embedding_model.py` while online |
-| "Only the rule-based assessment is shown" | The language model stopped or ran out of memory. Restart Ollama and analyse again |
+| `The local AI model stopped before finishing` | It ran out of memory or time. Close other programs, restart Ollama, then choose **Try the AI advisory again** |
+| `The farm database could not be opened` | Check free disk space, and close other programs using `agropulse.db`. If the file is damaged, restore a backup |
 | `FFmpeg is not installed` | Install FFmpeg and restart the terminal (voice input only) |
+| `The speech model has not been downloaded` | Run the Whisper command under [Download the Models](#download-the-models) |
+| `The PortAudio library is missing` | On Ubuntu or Debian: `sudo apt install libportaudio2` |
 | NumPy fails to install | Use Python 3.10, 3.11 or 3.12 |
 
 ## Your Data
 
-Farm records and consultations are stored in one file, `agropulse.db`, in the project folder. To back it up, stop the application and copy that file, together with `agropulse.db-wal` if it exists.
+Farm records and consultations are stored in one file, `agropulse.db`, in the project folder. Nothing is sent anywhere. The file is not encrypted, so anyone who can use your computer account can read it.
 
-The application has no login. By default Streamlit also accepts connections from other devices on the same network. On a shared network, limit it to your own computer:
+### Backup and Restore
+
+Use **About > Create Backup**, or:
+
+```bash
+python scripts/backup_database.py create
+python scripts/backup_database.py list
+python scripts/backup_database.py restore backups/<file name>
+```
+
+Backups can be made while the application is running, and never replace each other. Keep a copy on another device. Close the application before a restore. The restore checks the backup, saves your current records first, and asks for confirmation.
+
+Copying `agropulse.db` by hand can miss recent changes, because SQLite keeps them in a second file.
+
+### Security and Privacy
+
+The application has **no login**. Anyone who can open its address can read, change and delete the farm records. By default Streamlit also accepts connections from other devices on the same network. On a shared network, limit it to your own computer:
 
 ```bash
 python -m streamlit run app.py --server.address localhost
 ```
+
+Do not publish the application on the internet, for example through a tunnel, without putting access control in front of it.
 
 ## Demo Mode
 
@@ -272,13 +323,13 @@ The scenarios are written around:
 - Chronic Respiratory Disease
 - Egg Drop Syndrome
 
-The triage engine does not currently name the intended disease for every scenario. See [Known Limitations](#known-limitations).
+The triage engine reports the intended condition for all six. The scenarios were written to describe these conditions, so this shows that the text is read as intended. It does not show diagnostic accuracy.
 
 ## Sample Farm Data
 
 When the database is empty, the application provides a **Load Sample Farm Data** option.
 
-This loads realistic sample records for:
+This loads invented sample records for:
 
 - Livestock
 - Mortality
@@ -308,18 +359,24 @@ AgroPulse AI is a **decision-support tool**, not a replacement for a veterinaria
 
 The system uses language such as "possible", "likely", and "consistent with" rather than presenting its output as a confirmed diagnosis. Veterinary professionals should be consulted before treatment decisions are made, especially for serious or potentially contagious diseases.
 
+- **Match strength is not accuracy.** "Strong", "Moderate" and "Weak" describe how well the reported signs fit the rules. They are not probabilities and have not been calibrated against confirmed cases.
+- **No clinical validation has been carried out.** The knowledge base cites FAO, OIE, NVRI and Merck, but no veterinarian has independently reviewed its entries, the scoring or the test cases.
+- **AI text is unchecked.** The advisory is written by a small local model and can be wrong or incomplete.
+- When signs fit several diseases, the application says so and refers to a veterinarian.
+
 ## Known Limitations
 
 - Response time can be significant on CPU-only laptops with limited RAM.
 - The current veterinary knowledge base covers 12 poultry diseases.
 - Vague symptom descriptions may produce no strong match rather than forcing a prediction.
-- Symptom matching looks for exact phrases. "Blood in droppings" is recognised, but "blood in the droppings" is not. Of the six demo scenarios, only Newcastle and Gumboro currently return the intended disease.
-- Negation is not understood: "no coughing" still counts as coughing.
-- The application needs Ollama to start, even for the farm record pages.
+- Symptom matching follows written rules, not general language understanding. Unusual wording can be missed, and a general question that names a sign ("does a twisted neck mean Newcastle?") is read as an observation. See the [triage evaluation](docs/TRIAGE_EVALUATION.md).
+- Symptom matching understands English only. Hausa and Yoruba speech is transcribed as Hausa and Yoruba text, which the rules cannot read. Whisper does not support Igbo.
+- The AI advisory is limited to 384 tokens and can stop before its last section. The application says when this happens.
+- Farm records do not change each other: recording deaths does not reduce the livestock count.
 - Voice recognition accuracy can vary by language and recording quality.
 - The system does not replace laboratory testing or an in-person veterinary examination.
 - The "What Changed" comparison is session-based and resets when the application session is restarted.
-- The AI insight panel is data-driven and templated rather than a separate generative model.
+- The Farm Insight panel uses fixed rules, not a language model.
 
 ## Project Structure
 
@@ -327,6 +384,7 @@ The system uses language such as "possible", "likely", and "consistent with" rat
 agropulse-ai-adtc-2026/
 ├── app.py
 ├── main.py
+├── assets/fonts/
 ├── core/
 ├── db/
 ├── farm/
@@ -341,6 +399,7 @@ agropulse-ai-adtc-2026/
 ├── download_model.sh
 ├── REPORT.md
 ├── requirements.txt
+├── constraints.txt
 ├── requirements-dev.txt
 ├── CONTRIBUTING.md
 ├── README.md
@@ -361,6 +420,14 @@ pytest
 
 The tests use a temporary database and replace the AI services, so they need neither Ollama nor any model. They do not measure the quality of the AI's answers.
 
+| Command | What it checks |
+|---|---|
+| `pytest` | Triage, farm records, reports, backup, voice handling and every page |
+| `python scripts/evaluate_triage.py` | How symptom descriptions are read. Writes [docs/TRIAGE_EVALUATION.md](docs/TRIAGE_EVALUATION.md) |
+| `python scripts/check_real_models.py` | This computer with the real models |
+
+GitHub Actions runs the first two on Python 3.10, 3.11 and 3.12, and on Windows. A maintainer can add the `full-check` label to a pull request to run the third as well.
+
 ## Contributing
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -373,4 +440,4 @@ The project combines local AI, retrieval-augmented generation, veterinary knowle
 
 ## License
 
-This project is released under the **GNU General Public License v3.0**.
+This project is released under the **GNU General Public License v3.0**. The bundled DejaVu Sans font has [its own free licence](assets/fonts/LICENSE_DEJAVU).
