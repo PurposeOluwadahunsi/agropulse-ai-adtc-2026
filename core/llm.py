@@ -92,6 +92,22 @@ def _check_ollama_running() -> bool:
     return get_llm_status()[0]
 
 
+def relevant_chunks(
+    triage_result: TriageResult | None,
+    rag_chunks: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """
+    Leave out passages about diseases that the reported signs do not support.
+
+    Given a passage on another disease, Phi-3 Mini suggests that disease too.
+    Text from added documents is kept, because it is not tied to one disease.
+    """
+    if not triage_result or not triage_result.matched:
+        return rag_chunks
+    names = {triage_result.disease_name, *(a["name"] for a in triage_result.alternatives)}
+    return [c for c in rag_chunks if c["disease_name"] in names or c["chunk_type"] == "document"]
+
+
 def build_system_prompt(
     triage_result: TriageResult | None,
     rag_chunks: list[dict[str, Any]],
@@ -111,11 +127,6 @@ def build_system_prompt(
         parts.append(
             engine.format_for_prompt(triage_result)
         )
-
-        if triage_result.explanation:
-            parts.append(
-                f"EXPLANATION: {triage_result.explanation}"
-            )
 
     parts.append("\n--- KNOWLEDGE BASE ---")
     parts.append(
@@ -168,6 +179,8 @@ def generate(
         except Exception:
             logger.exception("Knowledge base search failed; continuing without it")
             rag_chunks = []
+
+    rag_chunks = relevant_chunks(triage_result, rag_chunks)
 
     if not triage_result.matched and not rag_chunks:
         raise RuntimeError(

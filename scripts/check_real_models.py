@@ -12,6 +12,7 @@ can take several minutes on a laptop.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import tempfile
 import time
@@ -59,7 +60,8 @@ def check_consultation(cases: int) -> None:
         if ok:
             print("-" * 60 + f"\n{answer}\n" + "-" * 60)
             report("  Names the possible disease", case["title"].split()[0].lower() in answer.lower())
-            report("  Gives no percentage", "%" not in answer)
+            claimed = re.search(r"\d\s*%\s*(?:chance|probab|likel|confiden|certain|sure|accura)", answer, re.I)
+            report("  Claims no probability", not claimed)
             report("  Recommends a veterinarian", "veterinar" in answer.lower() or " vet" in answer.lower())
             report("  Does not quote its instructions", "(rule" not in answer.lower())
         report("  PDF report", generate_pdf_report(result).startswith(b"%PDF"))

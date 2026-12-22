@@ -313,6 +313,9 @@ def render_ai_response(text: str) -> None:
     <div class="ai-response">
         <div class="ai-label">AI Detailed Advisory</div>
         {formatted}
+        <div style="margin-top:0.75rem;font-size:0.78rem;color:var(--text-500);">
+            Written by a local AI model and not checked by a veterinarian. {TREATMENT_NOTE}
+        </div>
     </div>
     """, unsafe_allow_html=True)
 

@@ -153,7 +153,7 @@ def generate_pdf_report(result: dict[str, Any]) -> bytes:
         advisory = paragraphs(result["ai_response"])
         if result.get("ai_truncated"):
             advisory.append(text("The AI model reached its length limit, so the last section may be missing.", "small"))
-        advisory.append(text("Written by a local AI model. Not checked by a veterinarian.", "small"))
+        advisory.append(text(f"Written by a local AI model. Not checked by a veterinarian. {TREATMENT_NOTE}", "small"))
     else:
         advisory = [text("No AI advisory was available for this consultation. The rest of this report comes from fixed rules.", "body")]
     story += section("AI Assessment", *advisory)

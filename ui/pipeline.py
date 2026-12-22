@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from core.llm     import generate, get_llm_status, warmup
+from core.llm     import generate, get_llm_status, relevant_chunks, warmup
 from core.logbook import Logbook, LogEntry
 from core.rag     import get_or_create_collection, retrieve
 from core.triage  import TriageResult, triage
@@ -87,7 +87,7 @@ def _advise(
     t0     = time.perf_counter()
     chunks: list[dict[str, Any]] = []
     try:
-        chunks = retrieve(query, k=2)
+        chunks = relevant_chunks(triage_result, retrieve(query, k=2))
         result["rag_error"] = ""
     except Exception as exc:
         logger.warning(f"Knowledge base search failed: {exc}")

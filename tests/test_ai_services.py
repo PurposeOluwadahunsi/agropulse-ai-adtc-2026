@@ -118,12 +118,29 @@ def test_bad_answers_are_errors(ollama, answer, message):
 
 
 def test_prompt_contains_the_context_and_no_percentages(ollama):
-    list(llm.generate("wattles are swollen and the comb is pale", rag_chunks=[CHUNK]))
+    chunk = {**CHUNK, "disease_name": "Fowl Cholera"}
+    list(llm.generate("wattles are swollen and the comb is pale", rag_chunks=[chunk]))
     prompt = ollama.calls[0]["messages"][0]["content"]
     assert "Isolate birds." in prompt
     assert "Coccidiosis" in prompt                     # the alternative
     assert "match strength" in prompt
     assert "%" not in prompt
+
+
+def test_unrelated_passages_are_left_out(ollama):
+    other    = {**CHUNK, "disease_name": "Egg Drop Syndrome", "text": "Shell-less eggs."}
+    document = {**CHUNK, "disease_name": "farm calendar", "chunk_type": "document", "text": "Local vaccination calendar."}
+    list(llm.generate(QUERY, rag_chunks=[CHUNK, other, document]))
+    prompt = ollama.calls[0]["messages"][0]["content"]
+    assert "Isolate birds." in prompt and "Local vaccination calendar." in prompt
+    assert "Egg Drop Syndrome" not in prompt
+    # Without a match there is no basis for leaving anything out
+    assert llm.relevant_chunks(triage("lighting advice"), [CHUNK, other]) == [CHUNK, other]
+
+
+def test_prompt_shows_no_score(ollama):
+    list(llm.generate(QUERY, rag_chunks=[CHUNK]))
+    assert "score" not in ollama.calls[0]["messages"][0]["content"].split("TRIAGE MATCH (")[1].lower()
 
 
 def test_veterinary_advice_is_requested_before_the_model_can_run_out_of_room():
