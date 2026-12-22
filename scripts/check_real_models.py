@@ -42,6 +42,7 @@ def check_retrieval() -> None:
 
 
 def check_consultation(cases: int) -> None:
+    from core.llm import remove_doses
     from core.logbook import Logbook
     from ui.demo import DEMO_CASES
     from ui.pipeline import run_analysis
@@ -63,6 +64,7 @@ def check_consultation(cases: int) -> None:
             claimed = re.search(r"\d\s*%\s*(?:chance|probab|likel|confiden|certain|sure|accura)", answer, re.I)
             report("  Claims no probability", not claimed)
             report("  Recommends a veterinarian", "veterinar" in answer.lower() or " vet" in answer.lower())
+            report("  States no medicine dose", remove_doses(answer) == answer)
             report("  Does not quote its instructions", "(rule" not in answer.lower())
         report("  PDF report", generate_pdf_report(result).startswith(b"%PDF"))
     report("Consultations saved", lb.get_stats()["total_queries"] == cases)

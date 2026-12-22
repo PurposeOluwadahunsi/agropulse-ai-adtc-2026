@@ -362,6 +362,7 @@ The system uses language such as "possible", "likely", and "consistent with" rat
 - **Match strength is not accuracy.** "Strong", "Moderate" and "Weak" describe how well the reported signs fit the rules. They are not probabilities and have not been calibrated against confirmed cases.
 - **No clinical validation has been carried out.** The knowledge base cites FAO, OIE, NVRI and Merck, but no veterinarian has independently reviewed its entries, the scoring or the test cases.
 - **AI text is unchecked.** The advisory is written by a small local model and can be wrong or incomplete.
+- **The AI never gives medicine doses.** In testing, Phi-3 Mini miscopied a dose, so amounts are removed from what it reads and writes. Ask a veterinarian for the dose.
 - When signs fit several diseases, the application says so and refers to a veterinarian.
 
 ## Known Limitations

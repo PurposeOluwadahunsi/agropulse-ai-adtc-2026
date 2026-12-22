@@ -42,7 +42,7 @@ jobs:
         run: |
           # A computer voice proves that transcription runs, not how well it hears farmers
           flite -voice slt -o speech.wav -t "My chickens are coughing. Some of the birds have a twisted neck."
-          python scripts/check_real_models.py --cases 3 --wav speech.wav --expect chicken cough
+          python scripts/check_real_models.py --cases 6 --wav speech.wav --expect chicken cough
       - name: The application starts
         run: |
           python -m streamlit run app.py --server.headless true --server.port 8599 &

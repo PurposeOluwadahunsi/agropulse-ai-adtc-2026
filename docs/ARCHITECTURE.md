@@ -49,6 +49,8 @@ PyTorch, ChromaDB, Whisper and the Ollama client are imported when first used. F
 
 `retry_advisory()` repeats steps 2 and 3 and updates the saved entry. A second entry would count as a disease cluster.
 
+Medicine doses are removed from the prompt and from the answer (`remove_doses()` in `core/llm.py`), because Phi-3 Mini miscopied one in testing. The answer is streamed in sentences so that a dose cannot slip through in pieces.
+
 ## Triage
 
 `core/symptom_matching.py` reads the text. `core/triage.py` scores it. All medical content is in `knowledge/vetdb.json`.

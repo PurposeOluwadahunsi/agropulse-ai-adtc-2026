@@ -91,9 +91,38 @@ def test_every_request_has_a_time_limit(ollama):
 
 def test_answer_is_streamed(ollama):
     info = {}
-    assert list(llm.generate(QUERY, rag_chunks=[CHUNK], info=info)) == ["Isolate", " now."]
+    assert list(llm.generate(QUERY, rag_chunks=[CHUNK], info=info)) == ["Isolate now."]
     assert info == {"truncated": False}
     assert llm.generate_simple(QUERY) == "Isolate now."
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Give Amprolium 20% at 30ml per 1 end with water.", "Give Amprolium {} at {} per 1 end with water."),
+    ("Use 30 ml per 10 litres of water for 5-7 days.",   "Use {} of water for 5-7 days."),
+    ("Dose 10mg/kg body weight, or 0.5 - 1 g per litre", "Dose {} body weight, or {}"),
+    ("2 teaspoons in 4 liters",                          "{}"),
+    ("Birds aged 3-6 weeks, day 14, 200 birds, FAO Manual No.4", "Birds aged 3-6 weeks, day 14, 200 birds, FAO Manual No.4"),
+])
+def test_doses_are_removed(text, expected):
+    assert llm.remove_doses(text) == expected.replace("{}", llm.DOSE_REMOVED)
+
+
+def test_a_dose_split_over_tokens_is_removed(ollama):
+    ollama.answer = [_piece(t) for t in ("Give", " Ampro", "lium 3", "0", " m", "l per", " 10 lit", "res.", " Then", " rest.")]
+    ollama.answer.append(_piece("", True, "stop"))
+    pieces = list(llm.generate(QUERY, rag_chunks=[CHUNK]))
+    assert "".join(pieces) == f"Give Amprolium {llm.DOSE_REMOVED}. Then rest."
+    assert len(pieces) == 2                             # still arrives in parts
+
+
+def test_no_dose_from_the_knowledge_base_reaches_the_model():
+    from core.triage import get_triage_engine
+    for disease in get_triage_engine()._diseases:
+        result = triage(". ".join(disease["symptoms"]))
+        chunk  = {**CHUNK, "disease_name": disease["name"], "text": disease["treatment"]}
+        prompt = llm.build_system_prompt(result, [chunk])
+        assert llm.remove_doses(prompt) == prompt, disease["name"]
+        assert result.first_aid.split(".")[0] in prompt
 
 
 def test_length_limit_is_reported(ollama):
@@ -168,7 +197,7 @@ def test_model_is_not_asked_without_any_reference_text(ollama):
 
 def test_triage_alone_is_enough_context(ollama, monkeypatch):
     monkeypatch.setattr(llm, "retrieve", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no index")))
-    assert list(llm.generate(QUERY)) == ["Isolate", " now."]
+    assert list(llm.generate(QUERY)) == ["Isolate now."]
 
 
 # ── Knowledge index ───────────────────────────────────────────────
@@ -269,7 +298,7 @@ def test_full_consultation_is_saved(ollama, lb, monkeypatch):
     result = pipeline.run_analysis(QUERY, lb.start_session(), lb, on_stage=stages.append, on_token=tokens.append)
 
     assert stages == ["triage", "advice", "saving"]
-    assert tokens == ["Isolate", " now."]
+    assert tokens == ["Isolate now."]
     assert result["ai_response"] == "Isolate now."
     assert not result["llm_failed"]
     row = lb.get_recent(1)[0]

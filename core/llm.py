@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from typing import Any
 
 from core.triage import TriageResult, triage, get_triage_engine
@@ -34,7 +35,7 @@ SYSTEM_PROMPT = """You are AgroPulse AI, an offline poultry health advisor for N
 
 RULES (follow exactly):
 1. Never state a confirmed diagnosis. Always use: "This may indicate", "A possible condition is", "Consistent with", "Likely condition based on symptoms".
-2. Never invent drug names or dosages not in your context.
+2. Never invent drug names. Never state a dose, amount or concentration. Say that a veterinarian must give the dose.
 3. If a TRIAGE MATCH is provided, treat it as your primary source.
 4. If uncertain: "I cannot determine this with confidence. Consult a veterinarian."
 5. Always end with one clear next action.
@@ -92,6 +93,48 @@ def _check_ollama_running() -> bool:
     return get_llm_status()[0]
 
 
+# ── Medicine doses ────────────────────────────────────────────────
+# Phi-3 Mini does not copy doses reliably. It turned "30ml per 10 litres" into
+# "30ml per 1 end". A wrong dose can kill a flock, so doses are kept out of the
+# prompt, and removed from the answer in case the model makes one up.
+
+_UNIT   = r"(?:%|(?:ml|mls|mg|mcg|kg|g|cc|iu|l|millilit(?:re|er)s?|milligrams?|micrograms?|grams?|lit(?:re|er)s?|teaspoons?|tablespoons?|drops?)\b)"
+_AMOUNT = r"\d+(?:[.,]\d+)?(?:\s*(?:-|–|to)\s*\d+(?:[.,]\d+)?)?"
+_DOSE   = re.compile(
+    rf"{_AMOUNT}\s*{_UNIT}(?:\s*(?:/|per|in|to|of)\s*(?:every\s+)?(?:{_AMOUNT}\s*)?(?:{_UNIT}|birds?\b|body\s*weight\b))*", re.I)
+DOSE_REMOVED = "[amount removed: ask a veterinarian]"
+
+
+def remove_doses(text: str) -> str:
+    return _DOSE.sub(DOSE_REMOVED, text)
+
+
+def _without_dose_sentences(text: str) -> str:
+    """Drop whole sentences that contain a dose, for use in the prompt."""
+    sentences = re.split(r"(?<=[.;])\s+", text)
+    kept      = [s for s in sentences if not _DOSE.search(s)]
+    if len(kept) == len(sentences):
+        return text
+    return " ".join([*kept, "Doses must come from a veterinarian."])
+
+
+def _by_sentence(tokens: Iterable[str]) -> Generator[str, None, None]:
+    """
+    Pass a streamed answer on in sentences, without doses.
+
+    A dose can be split over several tokens, so single tokens cannot be checked.
+    """
+    waiting = ""
+    for token in tokens:
+        waiting += token
+        end = max(waiting.rfind(". "), waiting.rfind("\n"))
+        if end >= 0:
+            yield remove_doses(waiting[:end + 1])
+            waiting = waiting[end + 1:]
+    if waiting:
+        yield remove_doses(waiting)
+
+
 def relevant_chunks(
     triage_result: TriageResult | None,
     rag_chunks: list[dict[str, Any]],
@@ -125,12 +168,15 @@ def build_system_prompt(
         )
 
         parts.append(
-            engine.format_for_prompt(triage_result)
+            "\n".join(
+                _without_dose_sentences(line)
+                for line in engine.format_for_prompt(triage_result).split("\n")
+            )
         )
 
     parts.append("\n--- KNOWLEDGE BASE ---")
     parts.append(
-        format_context_for_llm(rag_chunks)
+        format_context_for_llm([{**c, "text": _without_dose_sentences(c["text"])} for c in rag_chunks])
     )
 
     parts.append(
@@ -141,29 +187,13 @@ def build_system_prompt(
     return "\n".join(parts)
 
 
-def generate(
+def _stream_answer(
     query: str,
-    stream: bool = True,
-    triage_result: TriageResult | None = None,
-    rag_chunks: list[dict[str, Any]] | None = None,
-    info: dict[str, Any] | None = None,
+    triage_result: TriageResult | None,
+    rag_chunks: list[dict[str, Any]] | None,
+    info: dict[str, Any] | None,
 ) -> Generator[str, None, None]:
-    """
-    Ask the local model to explain the triage result, and stream its answer.
-
-    Args:
-        query:         The farmer's text.
-        stream:        Yield pieces as they arrive, or one complete text.
-        triage_result: Result for this query. Computed here when not given.
-        rag_chunks:    Passages for this query. Retrieved here when not given.
-        info:          Optional dict. "truncated" is set to True when the model
-                       reached its length limit.
-
-    Raises:
-        ValueError:   The query is empty.
-        RuntimeError: No complete answer could be produced. Never replaced by
-                      made-up text.
-    """
+    """The model's raw answer. Use generate(), which removes doses."""
     if not query or not query.strip():
         raise ValueError("Query cannot be empty.")
 
@@ -216,7 +246,7 @@ def generate(
                 finished = True
                 if info is not None:
                     info["truncated"] = chunk.get("done_reason") == "length"
-            if stream and token:
+            if token:
                 yield token
     except Exception as exc:
         logger.exception("Local model failed")
@@ -226,10 +256,39 @@ def generate(
         raise RuntimeError("The local AI model stopped before finishing its answer.")
     if not "".join(full).strip():
         raise RuntimeError("The local AI model returned an empty answer.")
-    if not stream:
-        yield "".join(full)
 
     logger.info(f"LLM done in {(time.perf_counter() - t0) * 1000:.0f}ms")
+
+
+def generate(
+    query: str,
+    stream: bool = True,
+    triage_result: TriageResult | None = None,
+    rag_chunks: list[dict[str, Any]] | None = None,
+    info: dict[str, Any] | None = None,
+) -> Generator[str, None, None]:
+    """
+    Ask the local model to explain the triage result, and stream its answer in
+    sentences, with medicine doses removed.
+
+    Args:
+        query:         The farmer's text.
+        stream:        Yield sentences as they arrive, or one complete text.
+        triage_result: Result for this query. Computed here when not given.
+        rag_chunks:    Passages for this query. Retrieved here when not given.
+        info:          Optional dict. "truncated" is set to True when the model
+                       reached its length limit.
+
+    Raises:
+        ValueError:   The query is empty.
+        RuntimeError: No complete answer could be produced. Never replaced by
+                      made-up text.
+    """
+    answer = _by_sentence(_stream_answer(query, triage_result, rag_chunks, info))
+    if stream:
+        yield from answer
+    else:
+        yield "".join(answer)
 
 
 def generate_simple(query: str) -> str:
