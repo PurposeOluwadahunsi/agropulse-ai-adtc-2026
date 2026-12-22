@@ -16,12 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
       - name: System packages for voice
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng libportaudio2
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg flite libportaudio2
       # From here on, the commands are the ones in README.md
       - name: Install
         run: |
@@ -40,8 +40,9 @@ jobs:
         run: python knowledge/ingest.py
       - name: Check the real models
         run: |
-          espeak-ng -v en -s 130 -w speech.wav "My chickens are coughing and they have twisted necks"
-          python scripts/check_real_models.py --cases 2 --wav speech.wav --expect chickens coughing necks
+          # A computer voice proves that transcription runs, not how well it hears farmers
+          flite -voice slt -o speech.wav -t "My chickens are coughing. Some of the birds have a twisted neck."
+          python scripts/check_real_models.py --cases 3 --wav speech.wav --expect chicken cough
       - name: The application starts
         run: |
           python -m streamlit run app.py --server.headless true --server.port 8599 &

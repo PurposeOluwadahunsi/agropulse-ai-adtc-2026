@@ -126,6 +126,11 @@ def test_prompt_contains_the_context_and_no_percentages(ollama):
     assert "%" not in prompt
 
 
+def test_veterinary_advice_is_requested_before_the_model_can_run_out_of_room():
+    sections = llm.SYSTEM_PROMPT.split("REQUIRED OUTPUT SECTIONS")[1]
+    assert sections.index("VETERINARY RECOMMENDATION") < sections.index("IMMEDIATE ACTIONS")
+
+
 def test_longest_prompt_fits_the_context_window():
     """Ollama silently drops the start of a prompt that is too long."""
     from core.triage import get_triage_engine
