@@ -35,6 +35,46 @@ def _check_ffmpeg() -> None:
         )
 
 
+# Whisper has no Igbo model. Asking for it always fails.
+SUPPORTED_LANGUAGES = {"en": "english", "yo": "yoruba", "ha": "hausa"}
+
+
+def _model_file(whisper) -> Path:
+    """Where Whisper keeps the downloaded model."""
+    if Path(WHISPER_MODEL_SIZE).is_file():
+        return Path(WHISPER_MODEL_SIZE)
+    url = whisper._MODELS.get(WHISPER_MODEL_SIZE)
+    if url is None:
+        raise RuntimeError(f"Unknown Whisper model '{WHISPER_MODEL_SIZE}'. Check the WHISPER_MODEL setting.")
+    return MODELS_DIR / url.rsplit("/", 1)[-1]
+
+
+def check_ready(language: str = "en") -> Optional[str]:
+    """
+    Find problems before the farmer speaks, not after.
+
+    Returns a message, or None when recording can start.
+    """
+    if language not in SUPPORTED_LANGUAGES:
+        return "The Whisper speech model does not support this language. Please choose another one, or type your observations."
+    try:
+        _check_ffmpeg()
+        import sounddevice  # noqa: F401  (OSError when PortAudio is missing)
+        import whisper
+        if _whisper_model is None and not _model_file(whisper).exists():
+            return (
+                "The speech model has not been downloaded. While online, run: "
+                f"python -c \"import whisper; whisper.load_model('{WHISPER_MODEL_SIZE}', download_root='models')\""
+            )
+    except RuntimeError as exc:
+        return str(exc)
+    except ImportError as exc:
+        return f"A voice package is missing ({exc.name}). Run: pip install -r requirements.txt"
+    except OSError:
+        return "The PortAudio library is missing. On Ubuntu or Debian, run: sudo apt install libportaudio2"
+    return None
+
+
 def _get_model():
     """
     Load Whisper once.
@@ -56,7 +96,9 @@ def _get_model():
             "pip install openai-whisper"
         )
 
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    # load_model() would download a missing file. Runtime must stay offline.
+    if not _model_file(whisper).exists():
+        raise RuntimeError(f"The Whisper model '{WHISPER_MODEL_SIZE}' has not been downloaded. See README.md.")
 
     logger.info("Loading Whisper model (%s)...", WHISPER_MODEL_SIZE)
 
@@ -179,7 +221,7 @@ def _find_input_device(sd):
         sample_rate = int(dev["default_samplerate"])
 
         try:
-            print(
+            logger.debug(
                 f"Testing device {device_id}: "
                 f"{dev['name']} "
                 f"({api_name})"
@@ -198,23 +240,23 @@ def _find_input_device(sd):
 
             # Reject corrupted buffers
             if np.isnan(audio).any():
-                print(" -> rejected (NaN)")
+                logger.debug(" -> rejected (NaN)")
                 continue
 
             if np.isinf(audio).any():
-                print(" -> rejected (Inf)")
+                logger.debug(" -> rejected (Inf)")
                 continue
 
             peak = float(np.max(np.abs(audio)))
 
-            print(f" -> peak={peak:.6f}")
+            logger.debug(f" -> peak={peak:.6f}")
 
             # Reject silent microphones
             if peak < 1e-4:
-                print(" -> rejected (silence)")
+                logger.debug(" -> rejected (silence)")
                 continue
 
-            print(
+            logger.debug(
                 f"\nSelected microphone:\n"
                 f"  Device : {device_id}\n"
                 f"  Name   : {dev['name']}\n"
@@ -225,7 +267,7 @@ def _find_input_device(sd):
             return device_id, sample_rate
 
         except Exception as e:
-            print(f" -> failed ({e})")
+            logger.debug(f" -> failed ({e})")
 
     raise RuntimeError(
         "No usable microphone found.\n"
@@ -253,11 +295,8 @@ def record_audio(duration_seconds: int = 8) -> str:
         ) from exc
 
     device_id, sample_rate  = _find_input_device(sd)
-    print("=" * 50)
-    print("Using device:", device_id)
-    print(sd.query_devices(device_id)["name"])
-    print("Sample rate:", sample_rate)
-    print("=" * 50)
+    pass
+    pass
 
     logger.info(
         "Recording %d seconds using '%s'",
@@ -281,7 +320,7 @@ def record_audio(duration_seconds: int = 8) -> str:
     except Exception as exc:
 
         raise RuntimeError(
-            f"Recording failed on '{device_id}'.\n{exc}"
+            "Recording failed. Check that the microphone is connected and allowed."
         ) from exc
 
     audio = np.clip(audio, -1.0, 1.0)
@@ -295,11 +334,15 @@ def record_audio(duration_seconds: int = 8) -> str:
     # Windows cannot delete the file later while this handle is open.
     tmp.close()
 
-    wav_write(
-        tmp.name,
-        sample_rate,
-        audio,
-    )
+    try:
+        wav_write(
+            tmp.name,
+            sample_rate,
+            audio,
+        )
+    except Exception:
+        Path(tmp.name).unlink(missing_ok=True)      # The caller never learns this name
+        raise
 
     logger.info("Saved recording to %s", tmp.name)
 
@@ -322,16 +365,12 @@ def transcribe(
     if not path.exists():
         raise RuntimeError(f"Audio file not found: {wav_path}")
 
+
+    whisper_language = SUPPORTED_LANGUAGES.get(language)
+    if whisper_language is None:
+        raise RuntimeError("The Whisper speech model does not support this language.")
+
     model = _get_model()
-
-    lang_map = {
-        "en": "english",
-        "yo": "yoruba",
-        "ig": "igbo",
-        "ha": "hausa",
-    }
-
-    whisper_language = lang_map.get(language, "english")
 
     logger.info(
         "Transcribing using language '%s'...",
@@ -356,7 +395,7 @@ def transcribe(
     except Exception as exc:
 
         raise RuntimeError(
-            f"Whisper transcription failed.\n{exc}"
+            "The recording could not be transcribed. Please try again, or type your observations."
         ) from exc
 
 
@@ -382,6 +421,10 @@ def record_and_transcribe(
     Failure:
         ("", "error message")
     """
+
+    problem = check_ready(language)
+    if problem:
+        return "", problem
 
     wav: Optional[str] = None
 
@@ -417,7 +460,7 @@ def record_and_transcribe(
             str(exc),
         )
 
-    except Exception as exc:
+    except Exception:
 
         logger.exception(
             "Unexpected STT error"
@@ -425,7 +468,7 @@ def record_and_transcribe(
 
         return (
             "",
-            f"Unexpected error: {exc}",
+            "Voice input failed. Please type your observations instead.",
         )
 
     finally:
@@ -483,6 +526,7 @@ def list_input_devices() -> list[dict]:
 
 
 __all__ = [
+    "check_ready",
     "record_audio",
     "transcribe",
     "record_and_transcribe",
