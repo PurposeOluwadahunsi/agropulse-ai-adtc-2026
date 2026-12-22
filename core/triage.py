@@ -7,7 +7,8 @@ Improvements over Sprint 2:
     - Alias matching (local names, abbreviations)
     - Confidence explanation (why a disease was selected)
     - Severity pulled directly from vetdb.json
-    - Runner-up disease reported for transparency
+    - Other diseases that fit are reported, and close calls are marked ambiguous
+    - Negation and natural word order handled by core/symptom_matching.py
     - Same external interface fully backward compatible
 """
 
@@ -21,19 +22,34 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.symptom_matching import (
+    ParsedText, build_vocabulary, compile_phrase, find, mentions_alias, parse,
+    reports_many_or_sudden_deaths, variants,
+)
+
 logger = logging.getLogger(__name__)
 
 VETDB_PATH           = Path(__file__).parent.parent / "knowledge" / "vetdb.json"
 CONFIDENCE_THRESHOLD = 4
 DISTINGUISHING_BONUS = 3   # Extra weight for distinguishing symptoms
-SHORT_TERM_MAX_LEN   = 4   # Terms this short ("ND", "roup") must match whole words
+ALIAS_SCORE          = 3   # Naming a disease, counted once per disease
+KEYWORD_SCORE        = 2
+CLOSE_CALL_RATIO     = 0.6 # Another disease scoring this share of the best is a real alternative
 
-# vetdb.json uses British spelling; farmers and Whisper often use American.
-SPELLING_VARIANTS = {
-    "diarrhea":   "diarrhoea",
-    "anemi":      "anaemi",
-    "hemorrhag":  "haemorrhag",
+# These describe a healthy flock. They support Egg Drop Syndrome once an abnormal
+# sign is reported, but must never suggest a disease by themselves.
+SUPPORTING_ONLY = {
+    "no mortality", "no respiratory signs",
+    "flock otherwise appears healthy", "normal bird health otherwise",
 }
+
+# Shown in place of "confidence": these are rule-based scores, not probabilities.
+STRENGTH_LABELS = {"high": "Strong", "medium": "Moderate", "low": "Weak", "none": "None"}
+
+DEATHS_REFERRAL = (
+    "Sudden deaths or several deaths need prompt veterinary assessment, even when "
+    "the signs do not point to one disease. Contact a veterinarian now."
+)
 
 
 @dataclass
@@ -45,6 +61,10 @@ class TriageResult:
         explanation     - human-readable string explaining the match
         runner_up       - second-best disease name (or None)
         runner_up_score - score of the runner-up
+        alternatives    - every other disease that reached the threshold
+        ambiguous       - True when an alternative scores close to the best match
+        denied_symptoms - signs the farmer said are absent
+        named_diseases  - diseases mentioned by name
         biosecurity     - list of biosecurity actions from vetdb
         when_to_call_vet - veterinary intervention guidance string
     """
@@ -66,6 +86,10 @@ class TriageResult:
     explanation:       str         = ""
     runner_up:         str | None  = None
     runner_up_score:   float       = 0.0
+    alternatives:      list[dict[str, Any]] = field(default_factory=list)
+    ambiguous:         bool        = False
+    denied_symptoms:   list[str]   = field(default_factory=list)
+    named_diseases:    list[str]   = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -87,6 +111,10 @@ class TriageResult:
             "explanation":           self.explanation,
             "runner_up":             self.runner_up,
             "runner_up_score":       self.runner_up_score,
+            "alternatives":          self.alternatives,
+            "ambiguous":             self.ambiguous,
+            "denied_symptoms":       self.denied_symptoms,
+            "named_diseases":        self.named_diseases,
         }
 
 
@@ -110,79 +138,91 @@ class TriageEngine:
         self._diseases = db.get("diseases", [])
         if not self._diseases:
             raise ValueError("vetdb.json contains no disease entries.")
+        phrases = [
+            phrase for d in self._diseases
+            for key in ("symptoms", "distinguishing_symptoms", "confidence_keywords")
+            for phrase in d.get(key, [])
+        ]
+        self._vocabulary = build_vocabulary(phrases)
         logger.info(f"TriageEngine loaded {len(self._diseases)} disease rules.")
 
     @staticmethod
     def _normalise(text: str) -> str:
-        text = text.lower()
-        text = re.sub(r"[^\w\s]", " ", text)
-        text = re.sub(r"\s+", " ", text)
-        for american, british in SPELLING_VARIANTS.items():
-            text = re.sub(rf"\b{american}", british, text)
-        return text.strip()
-
-    @staticmethod
-    def _contains_term(query_norm: str, term_norm: str) -> bool:
-        """
-        Check whether an alias or keyword appears in the query.
-
-        Short terms must match as whole words. As plain substrings, "nd"
-        (Newcastle) matches "and", "eds" matches "feeds" and "roup" matches
-        "group", which skews results towards the wrong disease.
-        """
-        if len(term_norm) <= SHORT_TERM_MAX_LEN:
-            return re.search(rf"\b{re.escape(term_norm)}\b", query_norm) is not None
-        return term_norm in query_norm
+        text = re.sub(r"[^\w\s]", " ", text.lower())
+        return re.sub(r"\s+", " ", text).strip()
 
     def _score_disease(
         self,
-        query_norm: str,
+        text: ParsedText,
         disease: dict[str, Any],
-    ) -> tuple[float, list[str], list[str]]:
+    ) -> tuple[float, list[str], list[str], list[str]]:
         """
-        Score a disease against the normalised query.
+        Score a disease against the parsed text.
 
         Returns:
-            (score, matched_symptom_phrases, distinguishing_matched)
+            (score, matched, distinguishing_matched, denied)
+
+        Two phrases that reduce to the same words are one observation, so they
+        count once. Keywords repeat a disease name in places; the name is
+        already scored as an alias.
         """
-        weights:           dict[str, int]  = disease.get("symptom_weights", {})
-        symptoms:          list[str]       = disease.get("symptoms", [])
-        distinguishing:    list[str]       = disease.get("distinguishing_symptoms", [])
-        confidence_kws:    list[str]       = disease.get("confidence_keywords", [])
-        aliases:           list[str]       = disease.get("aliases", [])
+        weights        = disease.get("symptom_weights", {})
+        distinguishing = {self._normalise(d) for d in disease.get("distinguishing_symptoms", [])}
+        aliases        = disease.get("aliases", [])
 
-        distinguishing_set = {self._normalise(d) for d in distinguishing}
-
-        total_score  = 0.0
-        matched:     list[str] = []
+        score = 0.0
+        matched:      list[str] = []
         dist_matched: list[str] = []
+        supporting:   list[tuple[str, float]] = []
+        denied:       list[str] = []
+        counted:      set[frozenset[str]] = set()
 
-        # Regular symptom matching with weights
-        for symptom in symptoms:
-            symptom_norm = self._normalise(symptom)
-            if symptom_norm in query_norm:
-                weight = weights.get(symptom, 1)
-                # Add distinguishing bonus
-                if symptom_norm in distinguishing_set:
-                    weight += DISTINGUISHING_BONUS
-                    dist_matched.append(symptom)
-                total_score += weight
+        def value(symptom: str) -> float:
+            bonus = DISTINGUISHING_BONUS if self._normalise(symptom) in distinguishing else 0
+            return weights.get(symptom, 1) + bonus
+
+        # Heaviest first, so the better of two equivalent phrases is the one counted
+        for symptom in sorted(disease.get("symptoms", []), key=value, reverse=True):
+            words = frozenset(compile_phrase(symptom).words)
+            if words in counted:
+                continue
+            states = {find(phrase, text) for phrase in variants(symptom)}
+            if "present" in states:
+                counted.add(words)
+                if symptom in SUPPORTING_ONLY:
+                    supporting.append((symptom, value(symptom)))
+                    continue
+                score += value(symptom)
                 matched.append(symptom)
+                if self._normalise(symptom) in distinguishing:
+                    dist_matched.append(symptom)
+            elif "denied" in states:
+                denied.append(symptom)
 
-        # Alias matching
-        for alias in aliases:
-            alias_norm = self._normalise(alias)
-            if self._contains_term(query_norm, alias_norm) and alias not in matched:
-                total_score += 3
-                matched.append(f"alias:{alias}")
+        names = {self._normalise(a) for a in aliases}
+        counted_keywords: set[frozenset[str]] = set()
+        keyword_hits = 0
+        for keyword in disease.get("confidence_keywords", []):
+            phrase = compile_phrase(keyword)
+            words  = frozenset(phrase.words)
+            if self._normalise(keyword) in names or words in counted_keywords:
+                continue
+            if find(phrase, text) == "present":
+                counted_keywords.add(words)
+                keyword_hits += 1
+        score += KEYWORD_SCORE * keyword_hits
 
-        # Confidence keyword bonus
-        for kw in confidence_kws:
-            kw_norm = self._normalise(kw)
-            if self._contains_term(query_norm, kw_norm):
-                total_score += 2
+        # A name or a healthy flock is not evidence of disease on its own
+        if matched or keyword_hits:
+            for symptom, points in supporting:
+                score += points
+                matched.append(symptom)
+            named = next((a for a in aliases if mentions_alias(a, text.raw)), None)
+            if named:
+                score += ALIAS_SCORE
+                matched.append(f"alias:{named}")
 
-        return total_score, matched, dist_matched
+        return score, matched, dist_matched, denied
 
     def _build_explanation(
         self,
@@ -191,8 +231,9 @@ class TriageEngine:
         dist_matched: list[str],
         score: float,
         confidence: str,
-        runner_up: str | None,
-        runner_up_score: float,
+        alternatives: list[dict[str, Any]],
+        ambiguous: bool,
+        denied: list[str],
     ) -> str:
         """Build a human-readable explanation of why this disease was selected."""
         parts = []
@@ -209,24 +250,33 @@ class TriageEngine:
             parts.append(
                 f"Particularly significant indicators include: "
                 f"{', '.join(dist_matched)}, these are distinguishing symptoms "
-                f"strongly associated with {disease['name']}."
+                f"listed for {disease['name']}."
             )
         if aliases_hit:
             parts.append(f"Disease name recognised: {', '.join(aliases_hit)}.")
 
+        if len(clean_matched) < 2:
+            parts.append("Very few signs support this, so treat it as a first indication only.")
+        if denied:
+            parts.append(f"Reported as absent and not counted: {', '.join(denied)}.")
+
         parts.append(
-            f"Match confidence is {confidence} (score {score:.1f})."
+            f"Symptom match strength is {STRENGTH_LABELS[confidence].lower()} "
+            f"(rule-based score {score:.0f}). This is not a probability."
         )
 
-        if runner_up and runner_up_score >= CONFIDENCE_THRESHOLD:
-            parts.append(
-                f"Alternative condition to consider: {runner_up} "
-                f"(score {runner_up_score:.1f}). "
-                f"A veterinarian can distinguish between these."
-            )
+        if alternatives:
+            names = ", ".join(a["name"] for a in alternatives)
+            if ambiguous:
+                parts.append(
+                    f"The same signs also fit {names} closely, so they cannot be told "
+                    f"apart from this description. A veterinarian needs to distinguish them."
+                )
+            else:
+                parts.append(f"Other conditions to consider: {names}.")
 
         parts.append(
-            "This is a possible diagnosis based on reported symptoms only. "
+            "This is a possible condition based on reported symptoms only. "
             "A confirmed diagnosis requires veterinary examination."
         )
 
@@ -245,38 +295,20 @@ class TriageEngine:
         if not query or not query.strip():
             return TriageResult(matched=False)
 
-        query_norm = self._normalise(query)
+        text   = parse(query, self._vocabulary)
+        scored = [(*self._score_disease(text, d), d) for d in self._diseases]
+        # Highest score first. Equal scores keep the more severe disease first,
+        # because missing it would cost more.
+        rank = {"critical": 0, "moderate": 1, "low": 2}
+        scored.sort(key=lambda s: (-s[0], rank.get(s[4]["severity"], 3)))
 
-        scores: list[tuple[float, dict[str, Any], list[str], list[str]]] = []
-
-        for disease in self._diseases:
-            score, matched, dist_matched = self._score_disease(
-                query_norm, disease
-            )
-            scores.append((score, disease, matched, dist_matched))
-
-        # Sort descending by score
-        scores.sort(key=lambda x: x[0], reverse=True)
-
-        best_score, best_disease, best_matched, best_dist = scores[0]
-
-        # Runner-up (second best with a meaningful score)
-        runner_up_name  = None
-        runner_up_score = 0.0
-        if len(scores) > 1 and scores[1][0] >= CONFIDENCE_THRESHOLD:
-            runner_up_name  = scores[1][1]["name"]
-            runner_up_score = scores[1][0]
+        best_score, best_matched, best_dist, best_denied, best_disease = scored[0]
+        named  = [d["name"] for d in self._diseases
+                  if any(mentions_alias(a, query) for a in d.get("aliases", []))]
+        deaths = reports_many_or_sudden_deaths(text)
 
         if best_score < CONFIDENCE_THRESHOLD:
-            return TriageResult(
-                matched=False,
-                score=best_score,
-                explanation=(
-                    "No disease pattern matched the reported symptoms with "
-                    "sufficient confidence. Please consult a veterinarian "
-                    "or provide more specific symptom details."
-                ),
-            )
+            return self._no_match(scored, best_score, named, deaths)
 
         # Confidence band
         if best_score >= 10:
@@ -286,10 +318,33 @@ class TriageEngine:
         else:
             confidence = "low"
 
-        explanation = self._build_explanation(
-            best_disease, best_matched, best_dist,
-            best_score, confidence, runner_up_name, runner_up_score,
+        alternatives = [
+            {"name": s[4]["name"], "score": s[0], "severity": s[4]["severity"]}
+            for s in scored[1:] if s[0] >= CONFIDENCE_THRESHOLD
+        ][:3]
+        ambiguous = bool(alternatives) and alternatives[0]["score"] >= best_score * CLOSE_CALL_RATIO
+        signs = [m for m in best_matched if not m.startswith("alias:")]
+        if len(signs) < 2:
+            confidence = "low"          # One sign is never more than weak evidence
+        elif ambiguous and confidence == "high":
+            confidence = "medium"
+
+        # Refer when the best match, a close alternative or the deaths call for it
+        close = [a for a in alternatives if a["score"] >= best_score * CLOSE_CALL_RATIO]
+        vet_referral = (
+            best_disease.get("vet_referral", False) or ambiguous or deaths
+            or any(a["severity"] == "critical" for a in close)
         )
+        when_to_call_vet = best_disease.get("when_to_call_vet", "")
+        if deaths and best_disease["severity"] != "critical":
+            when_to_call_vet = f"{DEATHS_REFERRAL} {when_to_call_vet}".strip()
+
+        explanation = self._build_explanation(
+            best_disease, best_matched, best_dist, best_score,
+            confidence, alternatives, ambiguous, best_denied,
+        )
+        runner_up_name  = alternatives[0]["name"] if alternatives else None
+        runner_up_score = alternatives[0]["score"] if alternatives else 0.0
 
         result = TriageResult(
             matched               = True,
@@ -303,13 +358,17 @@ class TriageEngine:
             treatment             = best_disease.get("treatment", ""),
             prevention            = best_disease.get("prevention", ""),
             biosecurity           = best_disease.get("biosecurity_actions", []),
-            when_to_call_vet      = best_disease.get("when_to_call_vet", ""),
-            vet_referral          = best_disease.get("vet_referral", False),
+            when_to_call_vet      = when_to_call_vet,
+            vet_referral          = vet_referral,
             sources               = best_disease.get("references", []),
             confidence            = confidence,
             explanation           = explanation,
             runner_up             = runner_up_name,
             runner_up_score       = runner_up_score,
+            alternatives          = alternatives,
+            ambiguous             = ambiguous,
+            denied_symptoms       = best_denied,
+            named_diseases        = named,
         )
 
         logger.info(
@@ -317,6 +376,43 @@ class TriageEngine:
             f"(score={best_score:.1f}, conf={confidence})"
         )
         return result
+
+    @staticmethod
+    def _no_match(
+        scored: list[tuple[Any, ...]],
+        best_score: float,
+        named: list[str],
+        deaths: bool,
+    ) -> TriageResult:
+        """Explain what was recognised when no disease reaches the threshold."""
+        recognised = list(dict.fromkeys(
+            s for row in scored for s in row[1] if not s.startswith("alias:")
+        ))
+        denied = list(dict.fromkeys(s for row in scored for s in row[3]))
+
+        parts = ["The reported signs are not specific enough to suggest one disease."]
+        if recognised:
+            parts.append(f"Signs recognised: {', '.join(recognised)}.")
+        if named:
+            parts.append(
+                f"You mentioned {', '.join(named)}. A name alone is not evidence, so please "
+                f"describe what you see. If you suspect it, contact a veterinarian."
+            )
+        if deaths:
+            parts.append(DEATHS_REFERRAL)
+        else:
+            parts.append("Give more detail, or consult a veterinarian if birds are unwell.")
+
+        return TriageResult(
+            matched          = False,
+            score            = best_score,
+            matched_symptoms = recognised,
+            denied_symptoms  = denied,
+            named_diseases   = named,
+            vet_referral     = deaths,
+            when_to_call_vet = DEATHS_REFERRAL if deaths else "",
+            explanation      = " ".join(parts),
+        )
 
     def format_for_prompt(self, result: TriageResult) -> str:
         """
@@ -338,14 +434,13 @@ class TriageEngine:
         )
 
         runner_up_note = (
-            f"\nALTERNATIVE TO CONSIDER: {result.runner_up} "
-            f"(score {result.runner_up_score:.1f}) — "
-            f"mention this in your response."
-            if result.runner_up else ""
+            f"\nALTERNATIVES TO CONSIDER: "
+            f"{', '.join(a['name'] for a in result.alternatives)}. Mention these in your response."
+            if result.alternatives else ""
         )
 
         return (
-            f"TRIAGE MATCH (confidence={result.confidence}, score={result.score}):\n"
+            f"TRIAGE MATCH (symptom match strength: {STRENGTH_LABELS[result.confidence].lower()}):\n"
             f"Possible Disease: {result.disease_name}\n"
             f"Severity: {result.severity.upper()}\n"
             f"Matching symptoms: {', '.join(result.matched_symptoms)}\n"

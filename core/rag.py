@@ -20,7 +20,7 @@ from typing import Any
 import chromadb
 from chromadb.config import Settings
 
-from core.embedder import embed_text, embed_batch
+from core.embedder import embed_text
 
 logger = logging.getLogger(__name__)
 
