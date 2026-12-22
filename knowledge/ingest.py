@@ -7,16 +7,17 @@ import logging
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 # Allow `python knowledge/ingest.py` to find the `core` package.
 _ROOT = str(Path(__file__).resolve().parent.parent)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-import chromadb
-from chromadb.config import Settings
-
 from core.embedder import embed_batch
+
+if TYPE_CHECKING:
+    import chromadb
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,9 @@ CHUNK_OVERLAP    = 100
 
 
 def get_client() -> chromadb.PersistentClient:
+    import chromadb
+    from chromadb.config import Settings
+
     VECTORSTORE_PATH.mkdir(parents=True, exist_ok=True)
     return chromadb.PersistentClient(
         path=str(VECTORSTORE_PATH),
